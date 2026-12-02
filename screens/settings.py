@@ -124,6 +124,22 @@ class SettingsScreen(Screen):
             "kaç antrenman üst üste gerektiği. 2 daha kontrollüdür.",
             color=FAINT, size=13, height=dp(56)))
 
+        # Antrenman sonu "Nasildi?" sorusu (oneriler buna gore ayarlanir)
+        ask = (app.state.get("settings") or {}).get("askFeel", True) is not False
+
+        def set_ask(v, *_):
+            app.state.setdefault("settings", {})["askFeel"] = v
+            app.save()
+            self.render()
+
+        col.add_widget(label("Antrenman sonu \"Nasıldı?\" sorusu", size=13, color=MUTED, height=dp(22)))
+        ask_row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
+        for v, text in ((True, "AÇIK"), (False, "KAPALI")):
+            btn = styled_button(text, color=SELECTED if ask == v else RAISED, text_color=TEXT)
+            btn.bind(on_release=lambda *_, v=v: set_ask(v))
+            ask_row.add_widget(btn)
+        col.add_widget(ask_row)
+
         # Genel varsayilan artis adimi: hareket icin ozel adim secilmediyse
         # tum hareketler (vucut agirligi haric) bunu kullanir.
         default_kg = core.default_increment_kg(app.state)

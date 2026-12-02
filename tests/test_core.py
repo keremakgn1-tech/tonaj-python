@@ -32,8 +32,19 @@ def make_set(weight, reps, is_warmup=False, rir=None):
     return s
 
 
+# Testlerdeki kucuk zaman damgalari (1000, 2000...) siralamayi korur ama GERCEK
+# tarihe cevrilir: aksi halde 1970 tarihli kayitlar "ara verme" (14+ gun) kuralini
+# tetikler. Taban: 3 gun once; her birim 1 sn.
+RECENT_BASE_MS = core.now_ms() - 3 * 86400000
+
+
+def ts(x):
+    return RECENT_BASE_MS + int(x) * 1000 if x < 10 ** 11 else x
+
+
 def make_history_session(name, sets, started_at=1000, day_id=None, is_deload=False,
                           session_id="s1", target=None):
+    started_at = ts(started_at)
     ex = {"name": name, "sets": sets}
     if target:
         ex.update(target)
@@ -50,7 +61,7 @@ def test_default_state_shape():
     s = core.default_state()
     assert s["activeSession"] is None
     assert s["history"] == []
-    assert s["program"] == {"days": []}
+    assert s["program"] == {"days": [], "goal": "hypertrophy"}
     assert s["library"] == []
     assert s["settings"]["fontScale"] == 1.0
 
@@ -688,7 +699,7 @@ def test_compute_all_prs_only_flags_new_maxima():
 def test_muscle_group_volume_counts_working_sets_per_group():
     state = core.default_state()
     state["muscleGroups"] = {"Squat": ["Bacak"], "Bench Press": ["Göğüs"]}
-    cur_key = core.period_key(1000, "week")
+    cur_key = core.period_key(ts(1000), "week")
     state["history"] = [make_history_session("Squat", [make_set(100, 5), make_set(100, 5)],
                                               started_at=1000)]
     result = core.muscle_group_volume(state, "week", cur_key)
@@ -997,7 +1008,7 @@ def datetime_ts(y, m, d, h):
 
 def test_suggested_weight_ignores_light_backoff_sets():
     st = core.default_state()
-    st["history"] = [{"id": "a", "startedAt": 2, "exercises": [{"name": "Bench Press", "sets": [
+    st["history"] = [{"id": "a", "startedAt": ts(2), "exercises": [{"name": "Bench Press", "sets": [
         {"weight": 100, "reps": 6}, {"weight": 60, "reps": 12}]}]}]
     r = core.suggested_weight_for(st, "Bench Press", 6, 8)
     assert r["weight"] == 100 and r["reason"] == "inrange"
@@ -1005,8 +1016,8 @@ def test_suggested_weight_ignores_light_backoff_sets():
 
 def test_history_order_does_not_depend_on_list_order():
     st = core.default_state()
-    new = {"id": "n", "startedAt": 200, "exercises": [{"name": "A", "sets": [{"weight": 60, "reps": 8}]}]}
-    old = {"id": "o", "startedAt": 100, "exercises": [{"name": "A", "sets": [{"weight": 50, "reps": 8}]}]}
+    new = {"id": "n", "startedAt": ts(200), "exercises": [{"name": "A", "sets": [{"weight": 60, "reps": 8}]}]}
+    old = {"id": "o", "startedAt": ts(100), "exercises": [{"name": "A", "sets": [{"weight": 50, "reps": 8}]}]}
     st["history"] = [old, new]        # bozuk sira
     st["settings"]["progressionSessions"] = 1
     assert [p["max"] for p in core.history_for_exercise(st, "A")] == [50, 60]
@@ -1074,16 +1085,21 @@ def test_progression_after_increase_streak_restarts():
     assert r["reason"] == "ceiling-wait" and r["weight"] == 102.5 and r["streak"] == 1
 
 
-def test_plateau_flag_after_four_sessions_without_progress():
+def test_plateau_flag_after_three_sessions_without_new_best():
     st = core.default_state()
-    st["history"] = _hist("Row", [[(60, 9)] * 3, [(60, 9)] * 3, [(60, 10), (60, 9), (60, 9)], [(60, 9)] * 3])
-    r = core.suggested_weight_for(st, "Row", 8, 12, 3)
-    assert r["plateau"] is True
-    # son antrenmanda ilerleme varsa plato yok
-    st["history"] = _hist("Row", [[(60, 9)] * 3, [(60, 9)] * 3, [(60, 9)] * 3, [(60, 10)] * 3])
-    assert core.suggested_weight_for(st, "Row", 8, 12, 3)["plateau"] is False
-    # 4'ten az antrenman: plato yok
+    # 27,27,27: ayni agirlikta 3 antrenmandir yeni en iyi yok -> uyari (agirlik ayni)
     st["history"] = _hist("Row", [[(60, 9)] * 3] * 3)
+    r = core.suggested_weight_for(st, "Row", 8, 12, 3)
+    assert r["plateau"] is True and r["reason"] == "inrange" and r["weight"] == 60
+    # son antrenman yeni en iyi -> gelisiyor, uyari yok
+    st["history"] = _hist("Row", [[(60, 9)] * 3, [(60, 9)] * 3, [(60, 10)] * 3])
+    r = core.suggested_weight_for(st, "Row", 8, 12, 3)
+    assert r["plateau"] is False and r["since_best"] == 0
+    # en iyi bir onceki antrenmandaydi (27,28,27): sadece 1 antrenman gecti, uyari yok
+    st["history"] = _hist("Row", [[(60, 9)] * 3, [(60, 10), (60, 9), (60, 9)], [(60, 9)] * 3])
+    assert core.suggested_weight_for(st, "Row", 8, 12, 3)["plateau"] is False
+    # 2 antrenmandan az: uyari yok
+    st["history"] = _hist("Row", [[(60, 9)] * 3] * 2)
     assert core.suggested_weight_for(st, "Row", 8, 12, 3)["plateau"] is False
 
 
@@ -1227,3 +1243,140 @@ def test_ad_hoc_exercise_without_history_or_in_deload_has_no_suggestion():
     core.start_session(st, day["id"], is_deload=True)
     core.add_exercise_to_session(st, "Leg Press")
     assert "suggestedWeight" not in st["activeSession"]["exercises"][0]
+
+
+# ---------------------------------------------------------------------------
+# Uyarlanabilir ilerleme: hedef profili, performansa gore adim, "Nasildi?",
+# duraklama / geri cekilme, ara verme
+# ---------------------------------------------------------------------------
+def _hist_feel(name, sessions, feels):
+    h = _hist(name, sessions)
+    for sess, f in zip(h, feels):
+        if f:
+            sess["feel"] = f
+    return h
+
+
+def test_goal_profile_sets_default_rep_range():
+    st = core.default_state()
+    assert core.program_goal(st) == "hypertrophy"
+    st["history"] = _hist("Squat", [[(100, 6)] * 3, [(100, 6)] * 3])
+    # hipertrofi (8-12): 6 tekrar tavan degil
+    assert core.suggested_weight_for(st, "Squat", None, None, 3)["reason"] == "inrange"
+    core.set_program_goal(st, "strength")              # guc (3-6): 6 tekrar tavan
+    r = core.suggested_weight_for(st, "Squat", None, None, 3)
+    assert r["reason"] == "ceiling" and r["weight"] == 102.5 and r["goal"] == "strength"
+    assert (r["rep_min"], r["rep_max"]) == (3, 6)
+    core.set_program_goal(st, "mixed")
+    r = core.suggested_weight_for(st, "Squat", None, None, 3)
+    assert (r["rep_min"], r["rep_max"]) == (6, 10) and r["reason"] == "inrange"
+    try:
+        core.set_program_goal(st, "xyz")
+        assert False
+    except ValueError:
+        pass
+
+
+def test_explicit_target_overrides_goal_profile():
+    st = core.default_state()
+    core.set_program_goal(st, "strength")
+    st["history"] = _hist("Curl", [[(20, 12)] * 3, [(20, 12)] * 3])
+    r = core.suggested_weight_for(st, "Curl", 10, 12, 3)
+    assert r["reason"] == "ceiling" and r["default_range"] is False
+
+
+def test_big_overshoot_gives_two_steps_capped_at_ten_percent():
+    st = core.default_state()
+    # tavan 12, hep 15 yapilmis (3 ustu) -> 2 adim: 100 -> 105
+    st["history"] = _hist("Leg Press", [[(100, 15)] * 3, [(100, 15)] * 3])
+    r = core.suggested_weight_for(st, "Leg Press", 8, 12, 3)
+    assert r["reason"] == "ceiling" and r["steps"] == 2 and r["weight"] == 105
+    # hafif agirlikta %10 siniri: 20 kg'da 2.5 adim tek seferde (%12.5) -> 1 adim
+    st["history"] = _hist("Fly", [[(20, 15)] * 3, [(20, 15)] * 3])
+    r = core.suggested_weight_for(st, "Fly", 8, 12, 3)
+    assert r["steps"] == 1 and r["weight"] == 22.5
+    # tavan tam yakalandiysa 1 adim
+    st["history"] = _hist("Leg Press", [[(100, 12)] * 3, [(100, 12)] * 3])
+    assert core.suggested_weight_for(st, "Leg Press", 8, 12, 3)["steps"] == 1
+
+
+def test_feel_hard_waits_one_more_session_easy_skips_waiting():
+    st = core.default_state()
+    st["history"] = _hist_feel("Bench", [[(80, 12)] * 3, [(80, 12)] * 3], [None, "hard"])
+    r = core.suggested_weight_for(st, "Bench", 8, 12, 3)
+    assert r["reason"] == "ceiling-wait" and r["need"] == 3 and r["feel"] == "hard"
+    st["history"] = _hist_feel("Bench", [[(80, 12)] * 3] * 3, [None, None, "hard"])
+    assert core.suggested_weight_for(st, "Bench", 8, 12, 3)["reason"] == "ceiling"   # sinirli bekleme
+    st["history"] = _hist_feel("Bench", [[(80, 12)] * 3], ["easy"])
+    r = core.suggested_weight_for(st, "Bench", 8, 12, 3)
+    assert r["reason"] == "ceiling" and r["steps"] == 2 and r["weight"] == 85
+    st["history"] = _hist_feel("Bench", [[(80, 12)] * 3], ["ok"])
+    assert core.suggested_weight_for(st, "Bench", 8, 12, 3)["reason"] == "ceiling-wait"
+
+
+def test_stall_backoff_after_four_sessions_without_new_best():
+    st = core.default_state()
+    st["history"] = _hist("Row", [[(60, 9)] * 3] * 4)
+    r = core.suggested_weight_for(st, "Row", 8, 12, 3)
+    assert r["reason"] == "backoff" and r["weight"] == 52.5 and r["plateau"] is True
+    # 5 kg adimli makinede asagi adim katina yuvarlanir: 60*0.9=54 -> 50
+    core.set_increment_step(st, "Row", 5)
+    assert core.suggested_weight_for(st, "Row", 8, 12, 3)["weight"] == 50
+    # geri cekildikten sonra (farkli agirlik) duraklama sayaci sifirlanir, dongu yok
+    st["history"] = _hist("Row", [[(60, 9)] * 3] * 4 + [[(52.5, 11)] * 3])
+    r = core.suggested_weight_for(st, "Row", 8, 12, 3)
+    assert r["reason"] == "inrange" and r["weight"] == 52.5 and r["plateau"] is False
+
+
+def test_stall_backoff_not_for_bodyweight():
+    st = core.default_state()
+    st["history"] = _hist("Ab Wheel Rollout", [[(0, 9)] * 3] * 5)
+    r = core.suggested_weight_for(st, "Ab Wheel Rollout", 8, 12, 3)
+    assert r["reason"] == "inrange" and r["weight"] == 0 and r["plateau"] is True
+
+
+def test_return_after_break_reduces_weight():
+    st = core.default_state()
+    st["history"] = _hist("Squat", [[(100, 12)] * 3, [(100, 12)] * 3])
+    last = st["history"][-1]["startedAt"]
+    day = 86400000
+    r = core.suggested_weight_for(st, "Squat", 8, 12, 3, now=last + 13 * day)
+    assert r["reason"] == "ceiling"                    # 13 gun: normal
+    r = core.suggested_weight_for(st, "Squat", 8, 12, 3, now=last + 15 * day)
+    assert r["reason"] == "return" and r["weight"] == 95 and r["cut_pct"] == 5 and r["gap_days"] == 15
+    r = core.suggested_weight_for(st, "Squat", 8, 12, 3, now=last + 40 * day)
+    assert r["reason"] == "return" and r["weight"] == 90 and r["cut_pct"] == 10
+
+
+def test_set_session_feel_and_sanitize():
+    st = core.default_state()
+    st["history"] = _hist("Squat", [[(100, 10)] * 3])
+    sid = st["history"][0]["id"]
+    assert core.set_session_feel(st, sid, "hard") and st["history"][0]["feel"] == "hard"
+    assert core.set_session_feel(st, sid, None) and "feel" not in st["history"][0]
+    assert core.set_session_feel(st, "yok", "ok") is False
+    try:
+        core.set_session_feel(st, sid, "super")
+        assert False
+    except ValueError:
+        pass
+    clean = core.sanitize_state({"history": [dict(st["history"][0], feel="bogus")],
+                                 "program": {"days": [], "goal": "nope"},
+                                 "settings": {"askFeel": "x"}})
+    assert "feel" not in clean["history"][0]
+    assert clean["program"]["goal"] == "hypertrophy"
+    assert clean["settings"]["askFeel"] is True
+    assert core.sanitize_state({"settings": {"askFeel": False}})["settings"]["askFeel"] is False
+    assert core.sanitize_state({})["program"]["goal"] == "hypertrophy"
+
+
+def test_floor_to_step_and_sessions_since_best_helpers():
+    assert core._floor_to_step(54, 5) == 50
+    assert core._floor_to_step(54, 2.5) == 52.5
+    assert core._floor_to_step(52.5, 2.5) == 52.5
+    recs = [{"weight": 60, "reps": r} for r in (27, 28, 27, 27)]
+    assert core._sessions_since_best(recs) == 1
+    recs = [{"weight": 60, "reps": 27}] * 4
+    assert core._sessions_since_best(recs) == 3
+    recs = [{"weight": 60, "reps": 27}, {"weight": 55, "reps": 40}]
+    assert core._sessions_since_best(recs) == 0

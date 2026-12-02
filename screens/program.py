@@ -98,28 +98,43 @@ def _form_weight_step(state, name):
 
 def suggest_text(ex):
     """Oneri satirinin aciklamasi: NEDEN bu oneri cikti (hangi kosul saglandi /
-    ne eksik). Eski (bilgisiz) aktif seanslarda sabit metne duser."""
+    ne eksik / ne yapilmali). Eski (bilgisiz) aktif seanslarda sabit metne duser."""
     reason = ex.get("suggestReason")
     info = ex.get("suggestInfo") or {}
     need = info.get("need") or 2
     streak = info.get("streak") or 0
-    if reason == "ceiling" and info:
+    feel = info.get("feel")
+    if reason == "return":
+        txt = (f"{info.get('gap_days', 14)} gündür yapmadın · %{info.get('cut_pct', 5)} hafif başla, "
+               "tekrarları geri getir")
+    elif reason == "ceiling" and info:
         txt = f"artış zamanı: son {need} antrenmanda tüm setlerde tavana ulaştın"
         if info.get("step"):
-            txt += f" (+{_kg_step_text(info['step'])})"
+            steps = info.get("steps") or 1
+            txt += f" (+{_kg_step_text(info['step'] * steps)})"
+            if steps > 1:
+                txt += (" · kolay geldiği için büyük adım" if feel == "easy"
+                        else f" · tavanın {info.get('overshoot', 0)} tekrar üstüne çıktığın için büyük adım")
     elif reason == "ceiling-wait":
         txt = (f"tavandasın ({streak}/{need} antrenman) · artış için tavana "
                f"{need - streak} antrenman daha ulaş")
+        if feel == "hard":
+            txt += " · çok zor geldiği için bir antrenman daha pekiştir"
     elif reason == "incomplete":
         txt = (f"tavan tamam ama aynı ağırlıkta {info.get('sets_done', 0)}/{info.get('sets_target')} set "
                "yapılmış · hedef setleri aynı ağırlıkla tamamla")
+    elif reason == "backoff":
+        txt = (f"{(info.get('since_best') or 3) + 1} antrenmandır yeni en iyi yok · yaklaşık %10 hafifle, "
+               "tekrarları yeniden yukarı çıkar")
     else:
         txt = SUGGEST_TEXT.get(reason, "")
+    if info.get("plateau") and reason != "backoff":
+        txt += (f" · {(info.get('since_best') or 2) + 1} antrenmandır yeni en iyi yok: dinlenmeyi uzat, "
+                "tekrarı artırmaya odaklan")
     if info.get("default_range"):
-        txt += (f" · tekrar aralığı girilmediği için {core.DEFAULT_REP_MIN}-{info.get('rep_max', core.DEFAULT_REP_MAX)} "
-                "varsayıldı (Hedef'ten ayarla)")
-    if info.get("plateau"):
-        txt += " · Son 4 antrenmandır ilerleme yok: deload ya da hareketi değiştirmeyi düşün"
+        goal = core.GOALS.get(info.get("goal") or core.DEFAULT_GOAL, core.GOALS[core.DEFAULT_GOAL])
+        txt += (f" · {goal['label']} hedefinin aralığı "
+                f"{info.get('rep_min', goal['rep_min'])}-{info.get('rep_max', goal['rep_max'])} kullanıldı")
     return txt
 
 
@@ -180,6 +195,7 @@ class ProgramScreen(Screen):
         edit_btn.bind(on_release=toggle_edit)
         top_row.add_widget(edit_btn)
         col.add_widget(top_row)
+        col.add_widget(self._build_goal_selector(state))
 
         if not state["program"]["days"]:
             msg = ("Program tanımlı değil. Düzenle moduna geçip gün ekle."
@@ -955,6 +971,72 @@ class ProgramScreen(Screen):
         app.save()
         self.render(keep_scroll=True)
 
+    def _build_goal_selector(self, state):
+        """Program hedefi (Hipertrofi / Guc / Karma): hedefi girilmemis hareketlerin
+        tekrar araligini, buyuk adim esigini ve onerilen dinlenmeyi belirler."""
+        cur = core.program_goal(state)
+        box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        box.add_widget(label("HEDEF", size=12, bold=True, color=MUTED, height=dp(18)))
+        row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
+        for g in core.GOAL_ORDER:
+            prof = core.GOALS[g]
+            b = styled_button(prof["label"], color=SELECTED if g == cur else RAISED, text_color=TEXT,
+                              height=dp(40))
+            b.bind(on_release=lambda *_a, g=g: self.set_goal(g))
+            row.add_widget(b)
+        box.add_widget(row)
+        prof = core.GOALS[cur]
+        desc = label(f"Hedefi girilmemiş hareketlerde {prof['rep_min']}-{prof['rep_max']} tekrar, "
+                     f"dinlenme {fmt_clock(prof['rest'])}. Hareket başına Hedef girersen o geçerli olur.",
+                     size=12, color=FAINT)
+        box.add_widget(desc)
+
+        def fit(*_):
+            box.height = dp(18) + dp(40) + desc.height + dp(8)
+        desc.bind(height=fit)
+        fit()
+        return box
+
+    def set_goal(self, goal):
+        app = App.get_running_app()
+        if core.program_goal(app.state) == goal:
+            return
+        core.set_program_goal(app.state, goal)
+        prof = core.GOALS[goal]
+        # Hedef degisince onerilen dinlenme suresi de ona gecer (sonradan +/- ile degistirilebilir).
+        app.state.setdefault("settings", {})["restSeconds"] = core.clamp_rest_seconds(prof["rest"])
+        app.save()
+        toast(app, f"Hedef: {prof['label']} · dinlenme {fmt_clock(prof['rest'])}")
+        self.render(keep_scroll=True)
+
+    def ask_feel(self, session_id):
+        """Antrenman sonu tek dokunusluk geri bildirim: Kolay / Tam yerinde / Cok zordu.
+        Bir sonraki onerilerde kullanilir (zor: bir antrenman daha bekle, kolay: buyuk adim)."""
+        app = App.get_running_app()
+        content = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(12), size_hint_y=None)
+        content.bind(minimum_height=content.setter("height"))
+        content.add_widget(label("Bir sonraki ağırlık önerileri buna göre ayarlanır.",
+                                 size=13, color=MUTED))
+        popup = Popup(title="Antrenman nasıldı?", content=content, size_hint=(0.9, None))
+
+        def pick(feel):
+            if feel is not None:
+                core.set_session_feel(app.state, session_id, feel)
+                app.save()
+                toast(app, "Kaydedildi")
+            popup.dismiss(animation=False)
+
+        for feel, text in (("easy", "Kolay"), ("ok", "Tam yerinde"), ("hard", "Çok zordu")):
+            b = styled_button(text, color=RAISED, text_color=TEXT, height=dp(48))
+            b.bind(on_release=lambda *_a, f=feel: pick(f))
+            content.add_widget(b)
+        skip = styled_button("Geç", color=BORDER, text_color=MUTED, height=dp(40))
+        skip.bind(on_release=lambda *_a: pick(None))
+        content.add_widget(skip)
+        fit_popup_to_content(popup, content)
+        popup.open(animation=False)
+        return popup
+
     def finish_session_ui(self):
         """Antrenmani bitirir. Hic CALISMA seti girilmediyse (bos ya da sadece
         isinma) gecmise kayit dusmeyecegi icin once onay ister; toast gercegi soyler."""
@@ -967,6 +1049,8 @@ class ProgramScreen(Screen):
             app.save()
             toast(app, "ANTRENMAN KAYDEDİLDİ" if saved else "Çalışma seti olmadığı için kaydedilmedi")
             self.render()
+            if saved and (app.state.get("settings") or {}).get("askFeel", True):
+                self.ask_feel(core._history_newest_first(app.state)[0]["id"])
 
         if core.session_has_working_sets(app.state.get("activeSession")):
             do_finish()

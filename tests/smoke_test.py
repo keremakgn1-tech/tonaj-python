@@ -146,6 +146,21 @@ def go(screen_name):
     sm.current = screen_name
 
 program_screen = sm.get_screen("program")
+# Antrenman sonu "Nasildi?" penceresi test adimlari boyunca acik kalip sonraki
+# top_popup() aramalarini sasirtmasin: ask_feel'i sarmalayip her acilisi kaydediyoruz;
+# ozellikle test edilmeyen adimlarda acilan pencere hemen kapatilir.
+_FEEL_POPUPS_KEEP = [False]
+_orig_ask_feel = program_screen.ask_feel
+
+
+def _ask_feel_for_tests(session_id):
+    pop = _orig_ask_feel(session_id)
+    if not _FEEL_POPUPS_KEEP[0]:
+        pop.dismiss(animation=False)
+    return pop
+
+
+program_screen.ask_feel = _ask_feel_for_tests
 history_screen = sm.get_screen("history")
 library_screen = sm.get_screen("library")
 report_screen = sm.get_screen("report")
@@ -1731,6 +1746,10 @@ def _chooser_press(chooser, sign, times):
 
 
 def _hist_session(name, sets, started_at, sid, day_id=None):
+    # Kucuk test zaman damgalari (1000, 2000) siralamayi korur ama yakin tarihe
+    # cevrilir; yoksa 1970 tarihli kayitlar "ara verme" (14+ gun) kuralini tetikler.
+    if started_at < 10 ** 11:
+        started_at = core.now_ms() - 3 * 86400000 + int(started_at) * 1000
     return {"id": sid, "startedAt": started_at, "dayId": day_id, "dayName": None, "isDeload": False,
             "note": "", "exercises": [{"name": name, "sets": [{"weight": w, "reps": r} for w, r in sets]}]}
 
@@ -1992,7 +2011,7 @@ def step_ad_hoc_exercise_shows_increase_suggestion():
     go("program"); program_screen.render()
     assert find_text(program_screen, "artış zamanı", exact=False) is not None, "ad-hoc harekette artis onerisi yok"
     assert find_text(program_screen, "102.5", exact=False) is not None
-    assert find_text(program_screen, "varsayıldı", exact=False) is not None, "varsayilan aralik belirtilmeli"
+    assert find_text(program_screen, "aralığı 8-12 kullanıldı", exact=False) is not None, "varsayilan aralik belirtilmeli"
     w = _card_steppers(program_screen)[0]
     assert w.value == 102.5, f"form oneriyle acilmali: {w.value}"
     app.state["activeSession"] = None
@@ -2068,6 +2087,130 @@ def step_weight_stepper_is_always_half_kg_and_accepts_manual_entry():
 
 safe("set form: weight +/- is always 0.5 and tapping the value opens the number pad",
      step_weight_stepper_is_always_half_kg_and_accepts_manual_entry)
+
+
+def _close_popup(title):
+    p = top_popup(title)
+    if p is not None:
+        p.dismiss(animation=False)
+
+
+def step_goal_selector_changes_default_range_and_rest():
+    app.state["activeSession"] = None
+    app.state["program"]["days"] = []
+    app.state["history"] = []
+    app.state["program"]["goal"] = "hypertrophy"
+    app.state["settings"]["restSeconds"] = 90
+    go("program"); program_screen.render()
+    for t in ("HİPERTROFİ", "GÜÇ", "KARMA"):
+        assert find_text(program_screen, t) is not None, f"hedef secici yok: {t}"
+    assert find_text(program_screen, "8-12 tekrar", exact=False) is not None
+    click(find_text(program_screen, "GÜÇ"))
+    assert app.state["program"]["goal"] == "strength"
+    assert app.state["settings"]["restSeconds"] == 180, "guc hedefinde dinlenme 3:00 olmali"
+    assert find_text(program_screen, "3-6 tekrar", exact=False) is not None
+    # guc hedefinde 6 tekrar = tavan -> hedefsiz harekette artis onerisi
+    app.state["history"] = [_hist_session("Squat", [(100, 6)] * 3, 1000, "g1"),
+                            _hist_session("Squat", [(100, 6)] * 3, 2000, "g2")]
+    core.start_session(app.state)
+    core.add_exercise_to_session(app.state, "Squat")
+    program_screen.render()
+    assert find_text(program_screen, "artış zamanı", exact=False) is not None
+    assert find_text(program_screen, "Güç hedefinin aralığı 3-6", exact=False) is not None
+    app.state["activeSession"] = None
+    go("program"); program_screen.render()
+    click(find_text(program_screen, "HİPERTROFİ"))
+    assert app.state["program"]["goal"] == "hypertrophy" and app.state["settings"]["restSeconds"] == 90
+    app.state["history"] = []
+
+safe("program: goal selector sets default rep range, rest and suggestions",
+     step_goal_selector_changes_default_range_and_rest)
+
+
+def step_feel_popup_after_finish_is_saved_and_used():
+    _FEEL_POPUPS_KEEP[0] = True
+    try:
+        _feel_popup_body()
+    finally:
+        _FEEL_POPUPS_KEEP[0] = False
+
+
+def _feel_popup_body():
+    app.state["activeSession"] = None
+    app.state["program"]["days"] = []
+    app.state["history"] = []
+    app.state["settings"]["askFeel"] = True
+    _fresh_free_session_with("Squat")
+    w, r = _card_steppers(program_screen)[:2]
+    w.value, r.value = 80.0, 12
+    click(find_text(program_screen, "+ SETİ EKLE"))
+    program_screen.stop_rest(refresh=False)
+    program_screen.finish_session_ui()
+    pop = top_popup("Antrenman nasıldı?")
+    assert pop is not None, "antrenman sonu 'Nasildi?' penceresi acilmadi"
+    click(find_text(pop, "ÇOK ZORDU"))
+    assert top_popup("Antrenman nasıldı?") is None
+    assert app.state["history"][0].get("feel") == "hard", app.state["history"][0]
+    # "Gec" kaydetmez
+    _fresh_free_session_with("Squat")
+    w, r = _card_steppers(program_screen)[:2]
+    w.value, r.value = 80.0, 12
+    click(find_text(program_screen, "+ SETİ EKLE"))
+    program_screen.stop_rest(refresh=False)
+    program_screen.finish_session_ui()
+    pop = top_popup("Antrenman nasıldı?")
+    click(find_text(pop, "GEÇ"))
+    newest = core._history_newest_first(app.state)[0]
+    assert "feel" not in newest
+    # ayar kapaliysa sorulmaz
+    app.state["settings"]["askFeel"] = False
+    _fresh_free_session_with("Squat")
+    w, r = _card_steppers(program_screen)[:2]
+    w.value, r.value = 80.0, 12
+    click(find_text(program_screen, "+ SETİ EKLE"))
+    program_screen.stop_rest(refresh=False)
+    program_screen.finish_session_ui()
+    assert top_popup("Antrenman nasıldı?") is None, "ayar kapaliyken sorulmamali"
+    app.state["settings"]["askFeel"] = True
+    app.state["history"] = []
+
+safe("finish: 'Nasıldı?' popup saves feel, can be skipped or turned off",
+     step_feel_popup_after_finish_is_saved_and_used)
+
+
+def step_settings_ask_feel_toggle():
+    app.state["settings"]["askFeel"] = True
+    go("settings"); settings_screen.render()
+    click(find_text(settings_screen, "KAPALI"))
+    assert app.state["settings"]["askFeel"] is False
+    click(find_text(settings_screen, "AÇIK"))
+    assert app.state["settings"]["askFeel"] is True
+
+safe("settings: 'Nasıldı?' toggle", step_settings_ask_feel_toggle)
+
+
+def step_return_and_backoff_texts():
+    app.state["activeSession"] = None
+    app.state["program"]["days"] = []
+    day_ms = 86400000
+    old = core.now_ms() - 20 * day_ms
+    app.state["history"] = [_hist_session("Squat", [(100, 10)] * 3, old, "r1")]
+    core.start_session(app.state)
+    core.add_exercise_to_session(app.state, "Squat")
+    go("program"); program_screen.render()
+    assert find_text(program_screen, "20 gündür yapmadın", exact=False) is not None
+    assert _card_steppers(program_screen)[0].value == 95.0
+    app.state["activeSession"] = None
+    app.state["history"] = [_hist_session("Row", [(60, 9)] * 3, 1000 + i, f"b{i}") for i in range(4)]
+    core.start_session(app.state)
+    core.add_exercise_to_session(app.state, "Row")
+    program_screen.render()
+    assert find_text(program_screen, "yeni en iyi yok", exact=False) is not None
+    assert _card_steppers(program_screen)[0].value == 52.5
+    app.state["activeSession"] = None
+    app.state["history"] = []
+
+safe("suggestion: return-after-break and backoff texts + weights", step_return_and_backoff_texts)
 
 
 print()

@@ -5,6 +5,7 @@ Bu modul Kivy'ye BAGIMLI DEGIL - amac, arayuzden bagimsiz olarak duz Python ile
 test edilebilmesi. main.py (Kivy arayuzu) bu modulu kullanir.
 """
 import copy
+import math
 import itertools
 import json
 import os
@@ -591,7 +592,7 @@ def default_state():
         "activeSession": None,
         "history": [],
         "library": [],
-        "program": {"days": []},
+        "program": {"days": [], "goal": DEFAULT_GOAL},
         "muscleGroups": {},
         "incrementOverrides": {},
         "incrementSteps": {},
@@ -600,7 +601,8 @@ def default_state():
         "settings": {"lastBackupAt": None, "weightUnit": "kg", "fontScale": 1.0,
                      "restSeconds": DEFAULT_REST_SECONDS,
                      "progressionSessions": 2,
-                     "defaultIncrementKg": DEFAULT_INCREMENT_KG},
+                     "defaultIncrementKg": DEFAULT_INCREMENT_KG,
+                     "askFeel": True},
     }
 
 
@@ -740,6 +742,8 @@ def _sanitize_session(sess):
     started = _num(sess.get("startedAt"))
     sess["startedAt"] = int(started) if started is not None else 0
     sess["exercises"] = _sanitize_exercises(sess.get("exercises", []))
+    if sess.get("feel") not in FEELS:
+        sess.pop("feel", None)
     return sess
 
 
@@ -771,6 +775,7 @@ def sanitize_state(data):
     if settings.get("weightUnit") not in ("kg", "lb"):
         settings["weightUnit"] = "kg"
     settings["restSeconds"] = clamp_rest_seconds(settings.get("restSeconds"))
+    settings["askFeel"] = settings.get("askFeel") is not False
     settings["defaultIncrementKg"] = default_increment_kg({"settings": settings})
     settings["progressionSessions"] = 1 if _num(settings.get("progressionSessions")) == 1 else 2
     st["settings"] = settings
@@ -793,6 +798,8 @@ def sanitize_state(data):
     if isinstance(st["library"], list):
         st["library"] = [clean_name(n) for n in st["library"] if clean_name(n)]
     prog = st.get("program")
+    if isinstance(prog, dict) and prog.get("goal") not in GOALS:
+        prog["goal"] = DEFAULT_GOAL
     if isinstance(prog, dict) and isinstance(prog.get("days"), list):
         days = []
         for d in prog["days"]:
@@ -1060,15 +1067,67 @@ def history_for_exercise(state, name):
 
 
 PLATEAU_SESSIONS = 4
+RECORD_WINDOW = 8
 # Hareket icin tekrar araligi (Hedef) girilmemisse artis onerisi YINE de calissin
-# diye varsayilan aralik; oneri satiri bunu acikca belirtir.
+# diye hedef profilinin araligi kullanilir; oneri satiri bunu acikca belirtir.
 DEFAULT_REP_MIN = 8
 DEFAULT_REP_MAX = 12
 
+# ---------------------------------------------------------------------------
+# Hedef profili (Program ekranindan secilir): varsayilan tekrar araligi,
+# "buyuk adim" icin tavanin kac tekrar ustune cikilmasi gerektigi ve onerilen
+# dinlenme suresi.
+# ---------------------------------------------------------------------------
+GOALS = {
+    "hypertrophy": {"label": "Hipertrofi", "rep_min": 8, "rep_max": 12, "overshoot": 3, "rest": 90},
+    "strength": {"label": "Güç", "rep_min": 3, "rep_max": 6, "overshoot": 2, "rest": 180},
+    "mixed": {"label": "Karma", "rep_min": 6, "rep_max": 10, "overshoot": 2, "rest": 120},
+}
+GOAL_ORDER = ("hypertrophy", "strength", "mixed")
+DEFAULT_GOAL = "hypertrophy"
 
-def _exercise_records(state, name, limit=PLATEAU_SESSIONS):
+# Antrenman sonu tek dokunusluk geri bildirim ("Nasildi?")
+FEELS = ("easy", "ok", "hard")
+
+# Ara verme: bu kadar gun yapilmayan harekette kaldigin yerden degil hafif baslanir.
+RETURN_GAP_DAYS = 14
+RETURN_LONG_GAP_DAYS = 28
+# Duraklama: ayni agirlikta son "yeni en iyi"den bu yana kac antrenman gecti.
+STALL_WARN_SESSIONS = 2      # 3. antrenman: uyari
+STALL_BACKOFF_SESSIONS = 3   # 4. antrenman: %10 geri cekilme onerisi
+BACKOFF_FACTOR = 0.90
+MAX_JUMP_FRACTION = 0.10     # tek seferde en fazla ~%10 (en az 1 adim)
+
+
+def program_goal(state):
+    g = ((state or {}).get("program") or {}).get("goal")
+    return g if g in GOALS else DEFAULT_GOAL
+
+
+def set_program_goal(state, goal):
+    if goal not in GOALS:
+        raise ValueError("gecersiz hedef")
+    state.setdefault("program", {"days": []})["goal"] = goal
+
+
+def set_session_feel(state, session_id, feel):
+    """Bitmis antrenmana 'Nasildi?' cevabini yazar (None = sil)."""
+    if feel is not None and feel not in FEELS:
+        raise ValueError("gecersiz geri bildirim")
+    for s in state["history"]:
+        if s.get("id") == session_id:
+            if feel is None:
+                s.pop("feel", None)
+            else:
+                s["feel"] = feel
+            return True
+    return False
+
+
+def _exercise_records(state, name, limit=RECORD_WINDOW):
     """Hareketin gecmisteki (deload HARIC, calisma seti olan) antrenman
-    kayitlari, en yeniden eskiye: her biri en agir ağırlık ve o agirliktaki setler."""
+    kayitlari, en yeniden eskiye: en agir agirlik, o agirliktaki setler,
+    toplam tekrar, tarih ve antrenman sonu geri bildirimi."""
     records = []
     for sess in _history_newest_first(state):
         if sess.get("isDeload"):
@@ -1081,64 +1140,93 @@ def _exercise_records(state, name, limit=PLATEAU_SESSIONS):
             continue
         top_w = max(st["weight"] for st in working)
         top = [st for st in working if st["weight"] == top_w]
-        records.append({"weight": top_w, "top": top, "reps": sum(st["reps"] for st in top)})
+        records.append({"weight": top_w, "top": top, "reps": sum(st["reps"] for st in top),
+                        "t": sess.get("startedAt") or 0, "feel": sess.get("feel")})
         if len(records) >= limit:
             break
     return records
 
 
-def suggested_weight_for(state, name, target_min, target_max, target_sets=None):
-    """Cift ilerleme (double progression), RIR kullanmadan.
+def _floor_to_step(x, step):
+    """x'i adimin katina ASAGI yuvarlar (makinede olmayan agirlik onermemek icin)."""
+    if not step or step <= 0:
+        return round(x, 2)
+    return round(math.floor(x / step + 1e-9) * step, 2)
 
-    Artis onerisi icin SON N antrenmanin (N = ayarlardan 1 ya da 2, varsayilan 2)
-    HEPSINDE ayni agirlikta: (1) hedef set sayisi kadar set yapilmis ve
-    (2) hepsi tekrar tavaninda olmali. Sadece en agir ağırlıktaki setlere bakilir
-    (hafif geri cekilme setleri hesabi bozmaz).
 
-    Donus: None ya da {"weight", "reason", "plateau", ...bilgi alanlari}
-      reason: "below" (tabanin altinda) | "inrange" (aralikta) |
-              "incomplete" (tavan tamam ama hedef set eksik) |
-              "ceiling-wait" (tavan tamam, gereken antrenman sayisi dolmadi) |
-              "ceiling" (artis zamani) | "ceiling-bw" (vucut agirligi: tekrar artir)
+def _sessions_since_best(records):
+    """Ayni agirlikta (en yeniden geriye kesintisiz) yapilan antrenmanlarda, en
+    iyi toplam tekrarin ILK elde edildigi antrenmandan bu yana gecen antrenman
+    sayisi. 0 = son antrenman yeni en iyiydi (gelisiyor)."""
+    w = records[0]["weight"]
+    same = []
+    for r in records:
+        if r["weight"] != w:
+            break
+        same.append(r["reps"])
+    best = max(same)
+    return max(i for i, v in enumerate(same) if v == best)
+
+
+def suggested_weight_for(state, name, target_min, target_max, target_sets=None, now=None):
+    """Uyarlanabilir ilerleme onerisi (RIR'siz).
+
+    Karar sirasi:
+      1. Ara verme: hareket 14+ gun yapilmadiysa %5 (28+ gun: %10) hafif basla.
+      2. Tavan (cift ilerleme): ayni agirlikta hedef set kadar set ve hepsi tavan
+         tekrarda, son N antrenmanda (ayardan 1/2). Antrenman sonu "Cok zordu"
+         dendiyse 1 antrenman daha beklenir; "Kolay" dendiyse beklenmez.
+         Artis buyuklugu performansa gore: tavanin belirgin ustune cikildiysa ya
+         da "Kolay" dendiyse 2 adim (en fazla ~%10).
+      3. Duraklama: ayni agirlikta 3 antrenmandir yeni en iyi yoksa uyari, 4
+         antrenmandir yoksa %10 geri cekilme (tekrarlari yeniden cikar).
+      4. Aksi halde: tabanin altinda / aralikta.
+
+    Hedef (tekrar araligi) girilmemisse Program'daki hedef profilinin araligi
+    kullanilir (default_range=True).
+
+    reason: "return" | "ceiling" | "ceiling-wait" | "ceiling-bw" | "incomplete" |
+            "backoff" | "below" | "inrange"
     """
     records = _exercise_records(state, name)
     if not records:
         return None
-    # KOK NEDEN (kullanici: "agirlik arttirma zamanini soylemiyor"): tekrar araligi
-    # (Hedef) girilmemis hareketlerde tavan HIC bilinmedigi icin artis onerisi
-    # ASLA cikmiyordu ve satir yanlis sekilde "aralikta" diyordu. Artik aralik yoksa
-    # varsayilan 8-12 kullanilir ("default_range" bilgisiyle, satirda belirtilir);
-    # bu durumda "tabanin altinda" kontrolu YAPILMAZ (kullanicinin gercek araligini
-    # bilmedigimiz icin yanlis uyari vermemek icin).
+    goal = program_goal(state)
+    prof = GOALS[goal]
     default_range = target_min is None and target_max is None
     if default_range:
-        target_min, target_max = DEFAULT_REP_MIN, DEFAULT_REP_MAX
+        target_min, target_max = prof["rep_min"], prof["rep_max"]
     elif target_max is None:
         target_max = target_min
     need = 1 if _num((state.get("settings") or {}).get("progressionSessions")) == 1 else 2
-
-    def ready(rec):
-        if target_max is None or not all(st["reps"] >= target_max for st in rec["top"]):
-            return False
-        return target_sets is None or len(rec["top"]) >= target_sets
+    inc = increment_for(name, state)
+    now = now_ms() if now is None else now
 
     latest = records[0]
     w = latest["weight"]
     info = {"sets_done": len(latest["top"]), "sets_target": target_sets,
             "need": need, "streak": 0, "plateau": False,
-            "default_range": default_range, "rep_max": target_max}
+            "default_range": default_range, "rep_min": target_min, "rep_max": target_max,
+            "goal": goal, "feel": latest.get("feel")}
 
-    # Plato: ayni agirlikta 4 antrenman ve toplam tekrar hic artmadi
-    if len(records) >= PLATEAU_SESSIONS and all(r["weight"] == w for r in records):
-        if latest["reps"] <= max(r["reps"] for r in records[1:]):
-            info["plateau"] = True
+    # 1) Ara verme
+    gap_days = (now - latest["t"]) / 86400000.0 if latest["t"] else 0
+    if gap_days >= RETURN_GAP_DAYS:
+        factor = 0.90 if gap_days >= RETURN_LONG_GAP_DAYS else 0.95
+        new_w = _floor_to_step(w * factor, inc) if inc > 0 else w
+        if inc > 0 and new_w >= w:
+            new_w = max(0.0, round(w - inc, 2))
+        return {"weight": new_w, "reason": "return", "gap_days": int(gap_days),
+                "cut_pct": int(round((1 - factor) * 100)), **info}
 
-    below_floor = (not default_range and target_min is not None
-                   and any(st["reps"] < target_min for st in latest["top"]))
-    if below_floor:
-        return {"weight": w, "reason": "below", **info}
+    def at_ceiling(rec):
+        return all(st["reps"] >= target_max for st in rec["top"])
 
-    if target_max is not None and all(st["reps"] >= target_max for st in latest["top"]):
+    def ready(rec):
+        return at_ceiling(rec) and (target_sets is None or len(rec["top"]) >= target_sets)
+
+    # 2) Tavan
+    if at_ceiling(latest):
         if target_sets is not None and len(latest["top"]) < target_sets:
             return {"weight": w, "reason": "incomplete", **info}
         streak = 0
@@ -1148,13 +1236,41 @@ def suggested_weight_for(state, name, target_min, target_max, target_sets=None):
             else:
                 break
         info["streak"] = streak
-        info["plateau"] = False  # tavandayken ilerleme var
-        if streak < need:
+        feel = latest.get("feel")
+        eff_need = need
+        if feel == "hard":
+            eff_need = need + 1          # cok zor geldiyse bir antrenman daha pekistir
+        elif feel == "easy":
+            eff_need = 1                 # kolay geldiyse beklemeye gerek yok
+        info["need"] = eff_need
+        if streak < eff_need:
             return {"weight": w, "reason": "ceiling-wait", **info}
-        inc = increment_for(name, state)
-        if inc > 0:
-            return {"weight": round(w + inc, 2), "reason": "ceiling", "step": inc, **info}
-        return {"weight": w, "reason": "ceiling-bw", **info}
+        if inc <= 0:
+            return {"weight": w, "reason": "ceiling-bw", **info}
+        overshoot = min(st["reps"] for st in latest["top"]) - target_max
+        steps = 1
+        if overshoot >= prof["overshoot"] or feel == "easy":
+            steps = 2
+        steps = max(1, min(steps, int(math.floor(w * MAX_JUMP_FRACTION / inc + 1e-9))))
+        return {"weight": round(w + steps * inc, 2), "reason": "ceiling", "step": inc,
+                "steps": steps, "overshoot": max(0, overshoot), **info}
+
+    # 3) Duraklama
+    since_best = _sessions_since_best(records)
+    info["since_best"] = since_best
+    if since_best >= STALL_WARN_SESSIONS:
+        info["plateau"] = True
+    if since_best >= STALL_BACKOFF_SESSIONS and inc > 0 and w > 0:
+        new_w = _floor_to_step(w * BACKOFF_FACTOR, inc)
+        if new_w >= w:
+            new_w = max(0.0, round(w - inc, 2))
+        return {"weight": new_w, "reason": "backoff", **info}
+
+    # 4) Taban / aralik
+    below_floor = (not default_range and target_min is not None
+                   and any(st["reps"] < target_min for st in latest["top"]))
+    if below_floor:
+        return {"weight": w, "reason": "below", **info}
     return {"weight": w, "reason": "inrange", **info}
 
 
