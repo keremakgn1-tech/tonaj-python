@@ -196,6 +196,9 @@ class ProgramScreen(Screen):
         top_row.add_widget(edit_btn)
         col.add_widget(top_row)
         col.add_widget(self._build_goal_selector(state))
+        advice = core.deload_advice(state)
+        if advice["recommend"]:
+            col.add_widget(self._build_deload_banner(advice))
 
         if not state["program"]["days"]:
             msg = ("Program tanımlı değil. Düzenle moduna geçip gün ekle."
@@ -996,6 +999,27 @@ class ProgramScreen(Screen):
         desc.bind(height=fit)
         fit()
         return box
+
+    def _build_deload_banner(self, advice):
+        """Deload zamani geldiyse Program ekraninda (antrenmani baslattigin yerde)
+        kisa uyari; ayrintisi Gelisim ekraninda."""
+        app = App.get_running_app()
+        card = Card(size_hint_y=None, orientation="vertical", spacing=dp(6))
+        title = label("DELOAD ZAMANI", size=14, bold=True, color=ACCENT, height=dp(20))
+        why = label(" · ".join(advice["reasons"]) + ". Bir günü \"Deload\" ile başlat.",
+                    size=13, color=TEXT)
+        btn = styled_button("Bu hafta değil", color=RAISED, text_color=TEXT, height=dp(38))
+
+        def snooze(*_):
+            core.snooze_deload(app.state)
+            app.save()
+            toast(app, "Deload uyarısı 1 hafta ertelendi")
+            self.render(keep_scroll=True)
+        btn.bind(on_release=snooze)
+        for w in (title, why, btn):
+            card.add_widget(w)
+        card.bind(minimum_height=card.setter("height"))
+        return card
 
     def set_goal(self, goal):
         app = App.get_running_app()

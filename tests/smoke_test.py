@@ -2213,6 +2213,77 @@ def step_return_and_backoff_texts():
 safe("suggestion: return-after-break and backoff texts + weights", step_return_and_backoff_texts)
 
 
+def _gs(name, sets, days_ago, sid, deload=False, extra=None):
+    now = core.now_ms()
+    exs = [{"name": name, "sets": [{"weight": w, "reps": r} for w, r in sets]}]
+    for n2, s2 in (extra or []):
+        exs.append({"name": n2, "sets": [{"weight": w, "reps": r} for w, r in s2]})
+    return {"id": sid, "startedAt": now - int(days_ago * 86400000), "isDeload": deload,
+            "dayId": None, "dayName": None, "note": "", "exercises": exs}
+
+
+def step_gelisim_screen_shows_volume_progress_and_prs():
+    from shared import WeeklyBarChart
+    app.state["activeSession"] = None
+    app.state["program"]["days"] = []
+    app.state["program"]["goal"] = "hypertrophy"
+    app.state["settings"].pop("deloadSnoozeUntil", None)
+    app.state["muscleGroups"]["Squat"] = ["Bacak"]
+    app.state["muscleGroups"]["Bench Press"] = ["Göğüs"]
+    app.state["history"] = [
+        _gs("Squat", [(100 + 2.5 * i, 8)] * 3, 10 - 2 * i, f"q{i}",
+            extra=[("Bench Press", [(80, 9)] * 3)]) for i in range(4)]
+    assert root._nav_tabs.get("report") is not None
+    assert root._nav_tabs["report"][1].text == "GELİŞİM", "sekme adi GELİŞİM olmali"
+    go("report"); report_screen.on_pre_enter()
+    assert find_text(report_screen, "KAS GRUBU HACMİ · SON 7 GÜN") is not None
+    assert find_text(report_screen, "6 set · az", exact=False) is not None, "son 7 gunde 2 antrenman x 3 set = 6 (az)"
+    assert find_text(report_screen, "HAREKETLER · GELİŞİM") is not None
+    assert find_text(report_screen, "gelişiyor", exact=False) is not None, "Squat gelisiyor olmali"
+    assert find_text(report_screen, "duraklama", exact=False) is not None, "Bench Press duraklamada olmali"
+    assert find_text(report_screen, "SON REKORLAR") is not None
+    assert find_text(report_screen, "107.5kg") is not None, "son rekor listede olmali"
+    # hareket satirina dokununca 1TM grafigi
+    row = [w for w in report_screen.walk() if getattr(w, "progress_name", None) == "Squat"][0]
+    row.dispatch("on_release")
+    pop = top_popup("Squat")
+    assert pop is not None, "hareket gelisim penceresi acilmadi"
+    charts = [w for w in pop.walk() if isinstance(w, WeeklyBarChart)]
+    assert len(charts) == 1 and len(charts[0].children) == 4
+    assert find_text(pop, "Durum: gelişiyor", exact=False) is not None
+    click(find_text(pop, "KAPAT"))
+    assert top_popup("Squat") is None
+    app.state["history"] = []
+
+safe("gelişim: volume (last 7 days), exercise progress + detail chart, recent PRs",
+     step_gelisim_screen_shows_volume_progress_and_prs)
+
+
+def step_deload_banner_and_snooze():
+    app.state["activeSession"] = None
+    app.state["program"]["days"] = []
+    app.state["settings"].pop("deloadSnoozeUntil", None)
+    app.state["history"] = [_gs("Squat", [(100, 8)] * 3, 7 * w + 1, f"d{w}") for w in range(6)]
+    go("program"); program_screen.render()
+    assert find_text(program_screen, "DELOAD ZAMANI") is not None, "program ekraninda deload uyarisi yok"
+    assert find_text(program_screen, "6 haftadır deload yapmadın", exact=False) is not None
+    go("report"); report_screen.on_pre_enter()
+    assert find_text(report_screen, "DELOAD ZAMANI") is not None
+    click(find_text(report_screen, "BU HAFTA DEĞİL"))
+    assert app.state["settings"].get("deloadSnoozeUntil", 0) > core.now_ms()
+    assert find_text(report_screen, "DELOAD ZAMANI") is None, "ertelenince kart kalkmali"
+    go("program"); program_screen.render()
+    assert find_text(program_screen, "DELOAD ZAMANI") is None
+    # deload yapilinca uyari kalkar
+    app.state["settings"].pop("deloadSnoozeUntil", None)
+    app.state["history"].append(_gs("Squat", [(60, 8)] * 2, 1, "dl", deload=True))
+    program_screen.render()
+    assert find_text(program_screen, "DELOAD ZAMANI") is None
+    app.state["history"] = []
+
+safe("deload: banner on program + gelişim, snooze, cleared after deload", step_deload_banner_and_snooze)
+
+
 print()
 print("=" * 60)
 if errors:

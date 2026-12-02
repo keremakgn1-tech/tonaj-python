@@ -136,7 +136,7 @@ class RootWidget(FloatLayout):
         return False
 
     NAV_ITEMS = [("program", "PROGRAM"), ("history", "GEÇMİŞ"), ("library", "HAREKETLER"),
-                 ("report", "RAPOR"), ("settings", "AYARLAR")]
+                 ("report", "GELİŞİM"), ("settings", "AYARLAR")]
 
     def build_nav_bar(self):
         nav_wrap = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(58))

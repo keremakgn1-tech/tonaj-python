@@ -1380,3 +1380,145 @@ def test_floor_to_step_and_sessions_since_best_helpers():
     assert core._sessions_since_best(recs) == 3
     recs = [{"weight": 60, "reps": 27}, {"weight": 55, "reps": 40}]
     assert core._sessions_since_best(recs) == 0
+
+
+# ---------------------------------------------------------------------------
+# Asama 2: haftalik hacim, deload zamani, hareket gelisimi, rekor zaman cizelgesi
+# ---------------------------------------------------------------------------
+DAY = 86400000
+
+
+def _sess(name, sets, days_ago, now, sid, deload=False, feel=None, extra=None):
+    exs = [{"name": name, "sets": [{"weight": w, "reps": r} for w, r in sets]}]
+    for n2, sets2 in (extra or []):
+        exs.append({"name": n2, "sets": [{"weight": w, "reps": r} for w, r in sets2]})
+    s = {"id": sid, "startedAt": now - int(days_ago * DAY), "isDeload": deload, "exercises": exs}
+    if feel:
+        s["feel"] = feel
+    return s
+
+
+def test_compute_all_prs_marks_first_record_and_recent_prs_excludes_it():
+    st = core.default_state()
+    st["history"] = [
+        make_history_session("Squat", [make_set(100, 5)], started_at=1000, session_id="a"),
+        make_history_session("Squat", [make_set(110, 5)], started_at=2000, session_id="b"),
+        make_history_session("Bench", [make_set(80, 5)], started_at=3000, session_id="c"),
+    ]
+    prs = core.compute_all_prs(st)
+    assert [(p["name"], p["first"]) for p in prs] == [("Squat", True), ("Squat", False), ("Bench", True)]
+    assert [(p["name"], p["weight"]) for p in core.recent_prs(st)] == [("Squat", 110)]
+
+
+def test_weekly_volume_status_rolling_seven_days_and_targets():
+    st = core.default_state()
+    now = core.now_ms()
+    st["muscleGroups"] = {"Squat": ["Bacak"], "Bench": ["Göğüs"], "Row": ["Sırt"]}
+    st["history"] = [
+        _sess("Squat", [(100, 8)] * 12, 1, now, "a"),          # 12 set bacak (ok)
+        _sess("Bench", [(80, 8)] * 4, 3, now, "b"),            # 4 set gogus (az)
+        _sess("Bench", [(80, 8)] * 30, 9, now, "c"),           # 7 gunden eski: sayilmaz
+        _sess("Row", [(60, 10)] * 3, 20, now, "d"),            # 28 gun icinde ama son 7'de yok -> 0
+        _sess("Squat", [(60, 10)] * 50, 40, now, "e"),         # 28 gunden eski
+    ]
+    v = core.weekly_volume_status(st, now)
+    assert v["range"] == (10, 20) and v["deload_week"] is False
+    assert {i["group"]: (i["sets"], i["status"]) for i in v["items"]} == {
+        "Bacak": (12, "ok"), "Göğüs": (4, "low"), "Sırt": (0, "low")}
+    st["history"].append(_sess("Squat", [(100, 8)] * 10, 2, now, "f"))
+    v = core.weekly_volume_status(st, now)
+    assert {i["group"]: i["status"] for i in v["items"]}["Bacak"] == "high"   # 22 > 20
+    core.set_program_goal(st, "strength")
+    assert core.weekly_volume_status(st, now)["range"] == (6, 15)
+    st["history"].append(_sess("Squat", [(50, 8)] * 2, 1, now, "g", deload=True))
+    assert core.weekly_volume_status(st, now)["deload_week"] is True
+
+
+def test_deload_advice_hard_limit_six_weeks():
+    st = core.default_state()
+    now = core.now_ms()
+    st["history"] = [_sess("Squat", [(100, 8)] * 3, 7 * w + 1, now, f"s{w}") for w in range(6)]
+    a = core.deload_advice(st, now)
+    assert a["weeks"] == 6 and a["recommend"] is True
+    assert "6 haftadır deload yapmadın" in a["reasons"][0]
+    # 3 hafta: onerilmez
+    st["history"] = [_sess("Squat", [(100, 8)] * 3, 7 * w + 1, now, f"s{w}") for w in range(3)]
+    assert core.deload_advice(st, now)["recommend"] is False
+
+
+def test_deload_advice_soft_needs_stall_or_hard_feel():
+    st = core.default_state()
+    now = core.now_ms()
+    # 4 hafta, ilerleme var, zorlanma yok -> onerilmez
+    st["history"] = [_sess("Squat", [(100, 8 + (3 - w))] * 3, 7 * w + 1, now, f"s{w}") for w in range(4)]
+    assert core.deload_advice(st, now)["recommend"] is False
+    # 4 hafta, son 3 antrenmanin 2'si cok zor -> oner
+    st["history"][0]["feel"] = "hard"
+    st["history"][1]["feel"] = "hard"
+    a = core.deload_advice(st, now)
+    assert a["recommend"] is True and a["hard_recent"] == 2
+    assert any("çok zor" in r for r in a["reasons"])
+    # 4 hafta, 2 hareket duraklamada -> oner
+    st["history"] = [_sess("Squat", [(100, 9)] * 3, 7 * w + 1, now, f"s{w}",
+                           extra=[("Bench", [(80, 9)] * 3)]) for w in range(4)]
+    a = core.deload_advice(st, now)
+    assert a["recommend"] is True and sorted(a["stalled"]) == ["Bench", "Squat"]
+
+
+def test_deload_advice_quiet_after_recent_deload_and_snooze():
+    st = core.default_state()
+    now = core.now_ms()
+    st["history"] = [_sess("Squat", [(100, 8)] * 3, 7 * w + 1, now, f"s{w}") for w in range(1, 8)]
+    st["history"].append(_sess("Squat", [(60, 8)] * 2, 2, now, "dl", deload=True))
+    assert core.deload_advice(st, now)["recommend"] is False          # 2 gun once deload
+    st["history"] = [s for s in st["history"] if s["id"] != "dl"]
+    assert core.deload_advice(st, now)["recommend"] is True
+    core.snooze_deload(st, now)
+    assert core.deload_advice(st, now)["recommend"] is False
+    assert core.deload_advice(st, now + 8 * DAY)["recommend"] is True  # erteleme 7 gun
+    # deload'dan sonraki haftalar sayilir (once yapilanlar degil)
+    st = core.default_state()
+    st["history"] = ([_sess("Squat", [(100, 8)] * 3, 7 * w + 1, now, f"a{w}") for w in range(2)] +
+                     [_sess("Squat", [(60, 8)] * 2, 20, now, "dl", deload=True)] +
+                     [_sess("Squat", [(100, 8)] * 3, 7 * w + 30, now, f"b{w}") for w in range(8)])
+    assert core.deload_advice(st, now)["weeks"] == 2
+
+
+def test_exercise_progress_status_and_change():
+    st = core.default_state()
+    now = core.now_ms()
+    # 100x8 -> 105x8: yukselis
+    st["history"] = [_sess("Squat", [(100 + 2.5 * i, 8)] * 3, 10 - 2 * i, now, f"s{i}") for i in range(4)]
+    p = core.exercise_progress(st, "Squat", now)
+    assert p["status"] == "up" and p["change_pct"] > 1 and p["sessions"] == 4 and p["metric"] == "e1rm"
+    assert p["points"][0]["value"] == round(100 * (1 + 8 / 30), 1)
+    assert [pt["top"] for pt in p["points"]] == [100, 102.5, 105, 107.5]      # eskiden yeniye
+    # tek antrenman: yeni
+    st["history"] = [_sess("Squat", [(100, 8)] * 3, 1, now, "x")]
+    assert core.exercise_progress(st, "Squat", now)["status"] == "new"
+    # ara verme
+    st["history"] = [_sess("Squat", [(100, 8)] * 3, d, now, f"b{d}") for d in (20, 22)]
+    assert core.exercise_progress(st, "Squat", now)["status"] == "break"
+    # duraklama
+    st["history"] = [_sess("Row", [(60, 9)] * 3, d, now, f"r{d}") for d in (1, 3, 5)]
+    assert core.exercise_progress(st, "Row", now)["status"] == "stall"
+    # dusus
+    # (ayni agirlikta tekrar dususu = duraklama; dusus icin agirlik da dusmeli)
+    st["history"] = [_sess("Row", [(w, r)] * 3, d, now, f"q{d}")
+                     for d, w, r in ((7, 70, 10), (5, 70, 10), (3, 60, 9), (1, 60, 9))]
+    p = core.exercise_progress(st, "Row", now)
+    assert p["status"] == "down" and p["change_pct"] < -3
+    # vucut agirligi: tekrarla olculur
+    st["history"] = [_sess("Chin-up", [(0, r)] * 3, d, now, f"c{d}") for d, r in ((3, 6), (1, 8))]
+    p = core.exercise_progress(st, "Chin-up", now)
+    assert p["metric"] == "reps" and p["best"] == 8 and p["status"] == "up"
+    assert core.exercise_progress(st, "Yok", now) is None
+
+
+def test_progress_overview_sorted_by_last_session_and_skips_deload():
+    st = core.default_state()
+    now = core.now_ms()
+    st["history"] = [_sess("Squat", [(100, 8)], 5, now, "a"), _sess("Bench", [(80, 8)], 1, now, "b"),
+                     _sess("Curl", [(20, 8)], 2, now, "c", deload=True)]
+    names = [p["name"] for p in core.progress_overview(st, now)]
+    assert names == ["Bench", "Squat"]

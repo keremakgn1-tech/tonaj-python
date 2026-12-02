@@ -1699,7 +1699,11 @@ def compute_all_prs(state):
                 continue
             best = max(st["weight"] for st in working)
             if best > running_max.get(ex["name"], 0):
-                prs.append({"name": ex["name"], "date": s["startedAt"], "weight": best})
+                # "first": hareketin ILK kaydi - gercek bir rekor degil (add_set'teki
+                # "ilk kez yapilan harekette PR denmez" kuraliyla tutarli); rapor
+                # sayaci ve rekor zaman cizelgesi bunlari saymaz.
+                prs.append({"name": ex["name"], "date": s["startedAt"], "weight": best,
+                            "first": ex["name"] not in running_max})
                 running_max[ex["name"]] = best
     return prs
 
@@ -1753,3 +1757,202 @@ def set_default_increment_kg(state, step_kg):
     if v is None or not (MIN_INCREMENT_STEP_KG <= v <= MAX_INCREMENT_STEP_KG):
         raise ValueError("gecersiz artis adimi")
     state.setdefault("settings", {})["defaultIncrementKg"] = round(v, 4)
+
+
+# ---------------------------------------------------------------------------
+# Gelisim (Asama 2): haftalik kas grubu hacmi, deload zamani, hareket gelisimi
+# ---------------------------------------------------------------------------
+DAY_MS = 86400000
+# Kas grubu basina haftalik calisma seti hedefi (hedef profiline gore).
+VOLUME_TARGETS = {"hypertrophy": (10, 20), "strength": (6, 15), "mixed": (8, 18)}
+DELOAD_WEEKS_SOFT = 4      # bu kadar haftadan sonra duraklama/zorlanma varsa deload
+DELOAD_WEEKS_HARD = 6      # bu kadar haftadan sonra her durumda deload
+DELOAD_SNOOZE_DAYS = 7
+
+
+def weekly_volume_status(state, now=None):
+    """Son 7 gundeki kas grubu basina calisma seti sayisi ve hedef araliga gore
+    durumu. Takvim haftasi yerine kayan 7 gun: hafta basinda her grup "az"
+    gorunmesin. Son 28 gunde calisilmis ama son 7 gunde hic calisilmamis gruplar
+    0 setle listelenir. Son 7 gunde deload yapildiysa deload_week=True (az
+    hacim beklenen durum, uyari verilmez)."""
+    now = now_ms() if now is None else now
+    lo, hi = VOLUME_TARGETS[program_goal(state)]
+    counts, seen, deload_week = {}, set(), False
+    groups_map = state.get("muscleGroups") or {}
+    for s in state["history"]:
+        age = now - (s.get("startedAt") or 0)
+        if age < 0 or age >= 28 * DAY_MS:
+            continue
+        recent = age < 7 * DAY_MS
+        if recent and s.get("isDeload"):
+            deload_week = True
+        for ex in s["exercises"]:
+            n = len([st for st in ex["sets"] if not st.get("isWarmup")])
+            if not n:
+                continue
+            for g in groups_map.get(ex["name"], []):
+                seen.add(g)
+                if recent:
+                    counts[g] = counts.get(g, 0) + n
+    items = []
+    for g in seen:
+        c = counts.get(g, 0)
+        status = "low" if c < lo else ("high" if c > hi else "ok")
+        items.append({"group": g, "sets": c, "status": status})
+    items.sort(key=lambda x: (-x["sets"], x["group"]))
+    return {"items": items, "range": (lo, hi), "deload_week": deload_week}
+
+
+def _targets_for(state, name):
+    """Programdaki ilk gun hedefinden (min, max, set); yoksa (None, None, None)."""
+    for d in (state.get("program") or {}).get("days", []):
+        for e in d.get("exercises", []):
+            if e.get("name") == name:
+                return e.get("targetRepsMin"), e.get("targetRepsMax"), e.get("targetSets")
+    return None, None, None
+
+
+def _recent_exercise_names(state, now, days):
+    names = []
+    for s in _history_newest_first(state):
+        if now - (s.get("startedAt") or 0) >= days * DAY_MS:
+            break
+        for ex in s["exercises"]:
+            if ex["name"] not in names and any(not st.get("isWarmup") for st in ex["sets"]):
+                names.append(ex["name"])
+    return names
+
+
+def stalled_exercises(state, now=None, days=21):
+    """Son `days` gunde yapilmis ve su an duraklamada (plato / geri cekilme)
+    olan hareketler."""
+    now = now_ms() if now is None else now
+    out = []
+    for name in _recent_exercise_names(state, now, days):
+        tmin, tmax, tsets = _targets_for(state, name)
+        sug = suggested_weight_for(state, name, tmin, tmax, tsets, now=now)
+        if sug and (sug.get("plateau") or sug["reason"] == "backoff"):
+            out.append(name)
+    return out
+
+
+def deload_advice(state, now=None):
+    """Deload zamani geldi mi? Son deload'dan (ya da hic yapilmadiysa en bastan)
+    bu yana antrenman yapilan hafta sayisina, duraklayan hareketlere ve son
+    antrenmanlardaki "Cok zordu" geri bildirimine bakar.
+      - 6+ hafta: her durumda oner
+      - 4+ hafta ve (2+ hareket duraklamada ya da son 3 antrenmanin 2+'si cok zor)
+    Son 7 gunde deload yapildiysa ya da kullanici 'bu hafta degil' dediyse onermez."""
+    now = now_ms() if now is None else now
+    res = {"recommend": False, "weeks": 0, "stalled": [], "hard_recent": 0, "reasons": []}
+    sessions = _history_newest_first(state)
+    if not sessions:
+        return res
+    weeks = set()
+    for s in sessions:
+        if s.get("isDeload"):
+            if now - (s.get("startedAt") or 0) < 7 * DAY_MS:
+                return res
+            break
+        weeks.add(period_key(s.get("startedAt") or 0, "week"))
+    res["weeks"] = len(weeks)
+    res["stalled"] = stalled_exercises(state, now)
+    res["hard_recent"] = sum(1 for s in sessions[:3] if s.get("feel") == "hard" and not s.get("isDeload"))
+    snooze = _num((state.get("settings") or {}).get("deloadSnoozeUntil"))
+    if snooze is not None and now < snooze:
+        return res
+    if res["weeks"] >= DELOAD_WEEKS_HARD:
+        res["reasons"].append(f"{res['weeks']} haftadır deload yapmadın")
+    elif res["weeks"] >= DELOAD_WEEKS_SOFT:
+        if len(res["stalled"]) >= 2:
+            res["reasons"].append(f"{len(res['stalled'])} hareket duraklamada")
+        if res["hard_recent"] >= 2:
+            res["reasons"].append("son antrenmanlar çok zor geldi")
+        if res["reasons"]:
+            res["reasons"].insert(0, f"{res['weeks']} haftadır deload yapmadın")
+    res["recommend"] = bool(res["reasons"])
+    return res
+
+
+def snooze_deload(state, now=None, days=DELOAD_SNOOZE_DAYS):
+    now = now_ms() if now is None else now
+    state.setdefault("settings", {})["deloadSnoozeUntil"] = int(now + days * DAY_MS)
+
+
+def exercise_progress(state, name, now=None):
+    """Hareketin gelisimi: antrenman basina en iyi tahmini 1TM (vucut agirligi
+    hareketlerinde en iyi tekrar), son 2 antrenmanin en iyisinin ondan onceki 2
+    antrenmana gore degisimi (%) ve durum:
+      "new" (1 antrenman) | "break" (14+ gun yapilmadi) | "stall" (duraklama) |
+      "up" (+%1 ve ustu) | "down" (-%3 ve alti) | "flat"."""
+    now = now_ms() if now is None else now
+    raw = []
+    for s in reversed(_history_newest_first(state)):          # eskiden yeniye
+        if s.get("isDeload"):
+            continue
+        ex = next((e for e in s["exercises"] if e["name"] == name), None)
+        if not ex:
+            continue
+        working = [st for st in ex["sets"] if not st.get("isWarmup")]
+        if working:
+            raw.append((s.get("startedAt") or 0, working))
+    if not raw:
+        return None
+    by_reps = all(st["weight"] <= 0 for _, w in raw for st in w)
+    pts = []
+    for date, working in raw:
+        top = max(st["weight"] for st in working)
+        if by_reps:
+            value = float(max(st["reps"] for st in working))
+        else:
+            value = round(max(estimated_1rm(st["weight"], st["reps"]) for st in working), 1)
+        pts.append({"date": date, "value": value, "top": top})
+    vals = [p["value"] for p in pts]
+    if len(vals) >= 4:
+        recent, base = max(vals[-2:]), max(vals[-4:-2])
+    else:
+        recent, base = vals[-1], vals[0]
+    pct = round((recent - base) / base * 100, 1) if base > 0 else 0.0
+    if len(pts) < 2:
+        status = "new"
+    elif now - pts[-1]["date"] >= RETURN_GAP_DAYS * DAY_MS:
+        status = "break"
+    else:
+        tmin, tmax, tsets = _targets_for(state, name)
+        sug = suggested_weight_for(state, name, tmin, tmax, tsets, now=now)
+        if sug and (sug.get("plateau") or sug["reason"] == "backoff"):
+            status = "stall"
+        elif pct >= 1:
+            status = "up"
+        elif pct <= -3:
+            status = "down"
+        else:
+            status = "flat"
+    return {"name": name, "points": pts, "metric": "reps" if by_reps else "e1rm",
+            "best": max(vals), "change_pct": pct, "status": status,
+            "last": pts[-1]["date"], "sessions": len(pts)}
+
+
+def progress_overview(state, now=None):
+    """Gecmisi olan tum hareketlerin gelisim ozeti, en son yapilan en ustte."""
+    now = now_ms() if now is None else now
+    names = []
+    for s in _history_newest_first(state):
+        for ex in s["exercises"]:
+            if ex["name"] not in names:
+                names.append(ex["name"])
+    out = []
+    for n in names:
+        p = exercise_progress(state, n, now)
+        if p:
+            out.append(p)
+    out.sort(key=lambda p: -p["last"])
+    return out
+
+
+def recent_prs(state, limit=10):
+    """Gercek rekorlar (hareketin ilk kaydi haric), en yeniden eskiye."""
+    prs = [p for p in compute_all_prs(state) if not p.get("first")]
+    prs.sort(key=lambda p: -p["date"])
+    return prs[:limit]
