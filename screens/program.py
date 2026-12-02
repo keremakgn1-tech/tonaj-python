@@ -14,7 +14,6 @@ from kivy.core.window import Window
 from kivy.uix.screenmanager import Screen
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.scrollview import ScrollView
-from kivy.uix.label import Label
 from kivy.uix.button import Button
 from kivy.uix.popup import Popup
 from kivy.uix.togglebutton import ToggleButton
@@ -26,13 +25,13 @@ from kivy.uix.recycleboxlayout import RecycleBoxLayout
 
 import core
 from shared import (
-    RAISED, BORDER, DIVIDER, TEXT, MUTED, FAINT, ACCENT_DARK, ACCENT, DANGER, STEEL, SELECTED, ACTION_QUIET,
+    RAISED, BORDER, TEXT, MUTED, FAINT, ACCENT_DARK, ACCENT, DANGER, STEEL, SELECTED, ACTION_QUIET,
     TRANSPARENT, ICON_BTN_SIZE,
     weight_unit, to_display_weight, to_storage_kg, fmt_weight,
     bg_rect, fit_popup_to_content, confirm_dialog, Card, styled_button, label, sp_,
-    make_stepper, mono_label, ClickableRow, _PickerRow, parse_day_name, tr_upper,
+    make_stepper, mono_label, ClickableRow, _PickerRow, parse_day_name,
     toast, target_label, _find_scrollview, exercise_search_input, note_input,
-    round_display_weight, fmt_clock, vibrate, make_increment_chooser,
+    round_display_weight, fmt_clock, vibrate, make_increment_chooser, heading, chip, CARD,
 )
 
 
@@ -138,6 +137,40 @@ def suggest_text(ex):
     return txt
 
 
+# Oneri satirindaki kisa etiket: ne yapilacagi tek bakista.
+SUGGEST_TAG = {
+    "ceiling": "ARTIR", "ceiling-wait": "AYNI", "inrange": "AYNI", "below": "AYNI",
+    "incomplete": "AYNI", "backoff": "HAFİFLE", "return": "HAFİF BAŞLA", "ceiling-bw": "TEKRAR ARTIR",
+}
+
+
+def suggest_tag(ex):
+    reason = ex.get("suggestReason")
+    tag = SUGGEST_TAG.get(reason, "")
+    info = ex.get("suggestInfo") or {}
+    if reason == "ceiling-wait" and info:
+        tag += f" · {info.get('streak') or 0}/{info.get('need') or 2}"
+    return tag
+
+
+def session_summary(sess):
+    """Bitmis antrenman ozeti: 'Tonaj 9408 kg · 9 set'."""
+    sets = sum(1 for e in sess["exercises"] for st in e["sets"] if not st.get("isWarmup"))
+    return f"{fmt_weight(core.session_tonnage(sess))} · {sets} set"
+
+
+def elapsed_minutes(sess):
+    started = sess.get("startedAt") or core.now_ms()
+    return max(0, int((core.now_ms() - started) / 60000))
+
+
+def progress_text(sess):
+    exs = sess.get("exercises", [])
+    done = sum(1 for e in exs if card_status(e) == "done")
+    sets = sum(1 for e in exs for st in e["sets"] if not st.get("isWarmup"))
+    return f"{done}/{len(exs)} hareket tamam · {sets} set · {elapsed_minutes(sess)} dk"
+
+
 class ProgramScreen(Screen):
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -175,42 +208,47 @@ class ProgramScreen(Screen):
                 Clock.schedule_once(restore, 0)
 
     # ---- Planlayici (gun listesi) ----
+    # Sade duzen: baslik + (gerekirse) tek satir deload seridi + gun kartlari +
+    # serbest antrenman. Hedef secimi ve artis ayarlari Ayarlar ekraninda.
     def render_planner(self, state):
         app = App.get_running_app()
         scroll = ScrollView()
-        col = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12), padding=dp(12))
+        col = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12),
+                        padding=[dp(14), dp(14), dp(14), dp(20)])
         col.bind(minimum_height=col.setter("height"))
 
-        # Duzenleme kilidi acma/kapama butonu - bkz. __init__'teki not.
         top_row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(8))
-        top_row.add_widget(label("PROGRAM", size=14, bold=True, color=MUTED, height=dp(40)))
-        top_row.add_widget(BoxLayout())
+        top_row.add_widget(heading("Program", size=26, height=dp(40)))
         edit_btn = styled_button("Bitti" if self.edit_mode else "Düzenle",
-                                  color=SELECTED if self.edit_mode else RAISED,
-                                  text_color=TEXT,
-                                  size_hint=(None, None), size=(dp(110), dp(36)))
+                                 color=SELECTED if self.edit_mode else RAISED, text_color=TEXT,
+                                 size_hint=(None, None), size=(dp(96), dp(36)))
+
         def toggle_edit(*_):
             self.edit_mode = not self.edit_mode
             self.render()
         edit_btn.bind(on_release=toggle_edit)
         top_row.add_widget(edit_btn)
         col.add_widget(top_row)
-        col.add_widget(self._build_goal_selector(state))
+
+        prof = core.GOALS[core.program_goal(state)]
+        col.add_widget(label(f"Hedef: {prof['label']} · {prof['rep_min']}-{prof['rep_max']} tekrar "
+                             "(Ayarlar'dan değiştirilebilir)", size=13, color=MUTED, height=dp(18)))
+
         advice = core.deload_advice(state)
         if advice["recommend"]:
-            col.add_widget(self._build_deload_banner(advice))
+            col.add_widget(self._build_deload_strip(advice))
 
         if not state["program"]["days"]:
-            msg = ("Program tanımlı değil. Düzenle moduna geçip gün ekle."
-                   if not self.edit_mode else "Program tanımlı değil. Aşağıdan gün ekle.")
-            col.add_widget(label(msg, color=MUTED, height=dp(60)))
+            msg = ("Henüz program yok. Sağ üstten Düzenle'ye dokunup gün ekle."
+                   if not self.edit_mode else "Henüz program yok. Aşağıdan gün ekle.")
+            col.add_widget(label(msg, color=MUTED))
 
         next_id = core.next_suggested_day_id(state)
         for day in state["program"]["days"]:
             col.add_widget(self.day_card(state, day, is_next=(day["id"] == next_id), editable=self.edit_mode))
 
         if self.edit_mode:
-            add_btn = styled_button("+ GÜN EKLE", color=RAISED, text_color=TEXT)
+            add_btn = styled_button("+ Gün Ekle", color=RAISED, text_color=TEXT)
             add_btn.bind(on_release=lambda *_: (core.add_program_day(state), app.save(), self.render(keep_scroll=True)))
             col.add_widget(add_btn)
 
@@ -223,80 +261,58 @@ class ProgramScreen(Screen):
 
     def day_card(self, state, day, is_next, editable):
         app = App.get_running_app()
-        card = Card(size_hint_y=None, spacing=dp(4))
+        card = Card(size_hint_y=None)
+        card.spacing = dp(6)
         card.bind(minimum_height=card.setter("height"))
-        # Sol kenarda ince vurgu seridi (SIRADA gunlerde limon, digerlerinde sessiz)
-        stripe_color = ACCENT if is_next else BORDER
-        with card.canvas.after:
-            Color(*stripe_color)
-            stripe = Rectangle(pos=card.pos, size=(dp(3), card.height))
-        def _upd_stripe(*_):
-            stripe.pos = card.pos
-            stripe.size = (dp(3), card.height)
-        card.bind(pos=_upd_stripe, size=_upd_stripe)
+        if is_next:
+            # SIRADA gun: sol kenarda ince vurgu seridi
+            with card.canvas.after:
+                Color(*ACCENT)
+                stripe = Rectangle(pos=card.pos, size=(dp(3), card.height))
+
+            def _upd_stripe(*_):
+                stripe.pos = (card.x, card.y + dp(10))
+                stripe.size = (dp(3), max(0, card.height - dp(20)))
+            card.bind(pos=_upd_stripe, size=_upd_stripe)
 
         ordinal, headline, meta = parse_day_name(day["name"])
-
-        # Yukseklik ICON_BTN_SIZE (dp32) - asagidaki up/down/delete ikon
-        # butonlari bu asgari dokunma hedefine buyutuldugu icin satir da
-        # onlara sigacak kadar yuksek olmali (Task 19).
-        eyebrow = BoxLayout(size_hint_y=None, height=ICON_BTN_SIZE, spacing=dp(8))
-        if ordinal:
-            eyebrow.add_widget(mono_label(ordinal, size=14, color=MUTED, width=dp(24)))
+        head = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(8))
+        head.add_widget(heading(headline, size=22, height=dp(34)))
         if is_next:
-            sirada = Label(text="SIRADA", font_name="Oswald", font_size=sp_(13), bold=True,
-                            color=ACCENT_DARK, size_hint=(None, None), size=(dp(72), dp(20)))
-            bg_rect(sirada, ACCENT)
-            eyebrow.add_widget(sirada)
-        eyebrow.add_widget(BoxLayout())  # sag tarafi dolduran bosluk
-        # Sirayi degistirme/kopyalama/gunu silme - YIKICI/programi degistiren
-        # butonlar, SADECE "Düzenle" modu acikken gorunur (bkz. render_planner).
+            wrap = BoxLayout(size_hint=(None, None), size=(dp(76), dp(34)), padding=(0, dp(6)))
+            wrap.add_widget(chip("SIRADA", ACCENT, ACCENT_DARK, width=dp(76)))
+            head.add_widget(wrap)
+        card.add_widget(head)
+        sub = f"{len(day['exercises'])} hareket" + (f" · {meta}" if meta else "")
+        card.add_widget(label(sub, size=13, color=MUTED, height=dp(18)))
+
+        # Gunu tasima/kopyalama/silme: SADECE Duzenle modunda (yanlislikla
+        # dokunmaya karsi; varsayilan gorunum salt-okunur).
         if editable:
+            tools = BoxLayout(size_hint_y=None, height=ICON_BTN_SIZE, spacing=dp(4))
             up = Button(text="↑", size_hint=(None, None), size=(ICON_BTN_SIZE, ICON_BTN_SIZE), background_color=TRANSPARENT, color=FAINT)
             down = Button(text="↓", size_hint=(None, None), size=(ICON_BTN_SIZE, ICON_BTN_SIZE), background_color=TRANSPARENT, color=FAINT)
-            dup = Button(text="Kopya", size_hint=(None, None), size=(dp(54), ICON_BTN_SIZE), background_color=TRANSPARENT, color=MUTED, font_size=sp_(13))
-            delete = Button(text="×", size_hint=(None, None), size=(ICON_BTN_SIZE, ICON_BTN_SIZE), background_color=TRANSPARENT, color=DANGER)
+            dup = Button(text="Kopya", size_hint=(None, None), size=(dp(60), ICON_BTN_SIZE), background_color=TRANSPARENT, color=MUTED, font_size=sp_(13))
+            delete = Button(text="Günü sil", size_hint=(None, None), size=(dp(76), ICON_BTN_SIZE), background_color=TRANSPARENT, color=DANGER, font_size=sp_(13))
             up.bind(on_release=lambda *_: (core.move_program_day(state, day["id"], -1), app.save(), self.render(keep_scroll=True)))
             down.bind(on_release=lambda *_: (core.move_program_day(state, day["id"], 1), app.save(), self.render(keep_scroll=True)))
             dup.bind(on_release=lambda *_: (core.duplicate_program_day(state, day["id"]), app.save(), self.render(keep_scroll=True)))
             delete.bind(on_release=lambda *_: self.confirm_delete_day(day["id"]))
-            for w in (up, down, dup, delete):
-                eyebrow.add_widget(w)
-        card.add_widget(eyebrow)
+            for w in (up, down, dup, BoxLayout(), delete):
+                tools.add_widget(w)
+            card.add_widget(tools)
 
-        head_lbl = Label(text=tr_upper(headline), font_name="Oswald", font_size=sp_(24), color=TEXT,
-                          halign="left", valign="middle", shorten=True, shorten_from="right",
-                          size_hint_y=None, height=dp(30))
-        head_lbl.bind(size=lambda *_: setattr(head_lbl, "text_size", head_lbl.size))
-        card.add_widget(head_lbl)
-        if meta:
-            card.add_widget(label(meta + f" · {len(day['exercises'])} hareket", size=14, color=MUTED, height=dp(20)))
-
-        # KOK NEDEN (kullanicidan gelen istek - "eklediğim hareketlerin
-        # yerlerini nasıl değiştirebilirim"): gunler arasinda sira degistirme
-        # (yukaridaki eyebrow'daki ↑/↓) zaten vardi, ama bir GUNUN KENDI
-        # hareket listesi icin YOKTU - hareketler SADECE eklendikleri sirada
-        # duruyordu, degistirmenin tek yolu hareketi silip yeniden (dogru
-        # sirada) eklemekti. Gun-seviyesindeki move_program_day() ile AYNI
-        # deseni (core.move_day_exercise) tek bir hareket satirina da
-        # uyguluyoruz - SADECE Düzenle modunda gorunur, tipki "×" gibi.
+        if not day["exercises"]:
+            card.add_widget(label("Bu günde hareket yok." + (" Aşağıdan ekle." if editable else ""),
+                                  size=13, color=FAINT, height=dp(24)))
         for i, ex in enumerate(day["exercises"]):
-            ex_wrap = BoxLayout(orientation="vertical", size_hint_y=None, padding=(0, dp(2)))
-            ex_wrap.bind(minimum_height=ex_wrap.setter("height"))
-            with ex_wrap.canvas.before:
-                Color(*DIVIDER)
-                rline = Line(points=[0, ex_wrap.top, ex_wrap.width, ex_wrap.top], width=dp(1))
-            ex_wrap.bind(pos=lambda w, *_: setattr(rline, 'points', [w.x, w.top, w.right, w.top]),
-                         size=lambda w, *_: setattr(rline, 'points', [w.x, w.top, w.right, w.top]))
-
-            row = ClickableRow(size_hint_y=None, height=dp(40), spacing=dp(4))
-            row.add_widget(label(ex["name"], size=14.5, bold=True, color=TEXT))
-            tgt = target_label(ex) or "hedef yok"
-            tgt_lbl = mono_label(tgt, size=13.5, color=MUTED, halign="right",
-                                  size_hint_x=None, width=dp(150) if editable else dp(174))
-            row.add_widget(tgt_lbl)
-            # Hedefi acip degistirme ve hareketi programdan cikarma da program
-            # YAPISINI degistiren islemler - sadece Düzenle modunda aktif.
+            row = ClickableRow(size_hint_y=None, height=dp(36), spacing=dp(4),
+                               padding=(0, 0 if editable else dp(8)))
+            row.add_widget(label(ex["name"], size=14.5, color=TEXT))
+            tgt = target_label(ex) or ("hedef yok" if editable else "")
+            row.add_widget(mono_label(tgt, size=13, color=MUTED, halign="right",
+                                      size_hint_x=None, width=dp(128) if editable else dp(150)))
+            # Hedefi degistirme / sira / cikarma: SADECE Duzenle modunda.
             if editable:
                 row.bind(on_release=lambda *_, d=day, e=ex: self.open_target_editor(d, e["name"]))
                 up = Button(text="↑", size_hint=(None, None), size=(ICON_BTN_SIZE, ICON_BTN_SIZE), background_color=TRANSPARENT, color=FAINT, font_size=sp_(15))
@@ -307,36 +323,25 @@ class ProgramScreen(Screen):
                 rm.bind(on_release=lambda *_, d=day, idx=i: (core.remove_exercise_from_day(state, d["id"], idx), app.save(), self.render(keep_scroll=True)))
                 for w in (up, down, rm):
                     row.add_widget(w)
-            ex_wrap.add_widget(row)
+            card.add_widget(row)
 
-            # UX (kullanicidan gelen istek - "hareket notu eklemek
-            # istiyorum"): notu olan hareketlerde, satirin altinda kisa bir
-            # onizleme satiri gosteriyoruz - notun TAMAMINI gormek/duzenlemek
-            # icin satira dokunup Hedef popup'ini acmak yeterli (asagida
-            # open_target_editor icindeki not alani).
-            if ex.get("note"):
-                note_lbl = label(ex["note"], size=12.5, color=FAINT, height=dp(18))
-                note_lbl.shorten = True
-                note_lbl.shorten_from = "right"
-                ex_wrap.add_widget(note_lbl)
-
-            card.add_widget(ex_wrap)
-
-        actions = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(16), padding=(0, dp(10), 0, 0))
+        actions = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(12), padding=(0, dp(8), 0, 0))
         if editable:
-            add_ex = Button(text="+ Hareket", background_color=TRANSPARENT, color=MUTED, font_size=sp_(13), size_hint_x=None, width=dp(90))
+            add_ex = Button(text="+ Hareket", background_color=TRANSPARENT, color=TEXT, font_size=sp_(14),
+                            size_hint_x=None, width=dp(96))
             add_ex.bind(on_release=lambda *_: self.open_exercise_picker(day["id"]))
             actions.add_widget(add_ex)
-        deload = Button(text="Deload", background_color=TRANSPARENT, color=MUTED, font_size=sp_(13), size_hint_x=None, width=dp(70))
+        deload = Button(text="Deload", background_color=TRANSPARENT, color=MUTED, font_size=sp_(13),
+                        size_hint_x=None, width=dp(70))
         deload.bind(on_release=lambda *_: confirm_dialog(
             "Deload Antrenmanı",
-            "Deload (hafif) antrenman başlatılsın mı? Set sayıları yaklaşık %60'a düşer, ağırlık önerisi yapılmaz.",
+            "Hafif (deload) antrenman başlatılsın mı? Set sayıları yaklaşık %60'a düşer, ağırlık önerisi yapılmaz.",
             lambda: self.start_session(day["id"], is_deload=True), confirm_text="Başlat"))
         actions.add_widget(deload)
         actions.add_widget(BoxLayout())
-        start = Button(text="BAŞLA", font_name="Oswald", font_size=sp_(15),
-                        background_normal="", background_down="", background_color=ACCENT,
-                        color=ACCENT_DARK, size_hint_x=None, width=dp(110))
+        start = Button(text="BAŞLA", font_name="Oswald", font_size=sp_(16),
+                       background_normal="", background_down="", background_color=ACCENT,
+                       color=ACCENT_DARK, size_hint_x=None, width=dp(124))
         start.bind(on_release=lambda *_: self.start_session(day["id"]))
         actions.add_widget(start)
         card.add_widget(actions)
@@ -641,14 +646,32 @@ class ProgramScreen(Screen):
         body = ScrollView(size_hint_y=None, do_scroll_x=False, bar_width=dp(3))
         body.add_widget(inner)
         content.add_widget(body)
-        for w in (sets_i, rmin_i, rmax_i, w_i, step_c, rest_i):
+        # Iki kademe: once temel alanlar (set, tekrar araligi, agirlik); "Diger
+        # ayarlar" acilinca artis adimi, dinlenme ve not.
+        for w in (sets_i, rmin_i, rmax_i, w_i):
             inner.add_widget(w)
-
-        # UX (kullanicidan gelen istek - "bazı hareketlere not eklemek
-        # istiyorum") - bkz. shared.note_input()'taki KOK NEDEN notu.
-        inner.add_widget(label("Not", size=12, color=MUTED, height=dp(16)))
+        extra = BoxLayout(orientation="vertical", spacing=dp(8), size_hint_y=None)
+        extra.bind(minimum_height=extra.setter("height"))
+        extra.add_widget(step_c)
+        extra.add_widget(rest_i)
+        extra.add_widget(label("Not", size=12, color=MUTED, height=dp(16)))
         note_i = note_input(text=existing.get("note") or "")
-        inner.add_widget(note_i)
+        extra.add_widget(note_i)
+        more_btn = styled_button("Diğer ayarlar", color=RAISED, text_color=MUTED, height=dp(38))
+        inner.add_widget(more_btn)
+
+        def toggle_more(*_a, force=None):
+            show = (extra.parent is None) if force is None else force
+            if show and extra.parent is None:
+                inner.add_widget(extra)
+                more_btn.text = "DİĞER AYARLARI GİZLE"
+            elif not show and extra.parent is not None:
+                inner.remove_widget(extra)
+                more_btn.text = "DİĞER AYARLAR"
+        more_btn.bind(on_release=toggle_more)
+        if existing.get("note") or existing.get("restSeconds") or core.custom_increment_step(name, state):
+            toggle_more(force=True)
+        self._target_toggle_more = toggle_more
 
         # KOK NEDEN (kullanicinin gonderdigi ekran goruntusunde "‹ Geri"
         # kutusu duzgun ama hemen yanindaki hareket adi ve altindaki alanlar
@@ -758,51 +781,90 @@ class ProgramScreen(Screen):
         self.render()
 
     def render_active_session(self, state):
+        """Tek hareket odakli duzen: ust bilgi (sabit) + dinlenme/geri al seritleri
+        (sadece gerektiginde) + hareket kartlari. Sadece uzerinde calisilan hareket
+        acik; digerleri tek satir, dokununca acilir. Hareketin hedef setleri bitince
+        siradaki hareket kendiliginden acilir."""
         sess = state["activeSession"]
-        scroll = ScrollView()
-        col = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12), padding=dp(12))
-        col.bind(minimum_height=col.setter("height"))
+        names = [e["name"] for e in sess["exercises"]]
+        if getattr(self, "_open_name", None) not in names:
+            nxt = next((e["name"] for e in sess["exercises"] if card_status(e) != "done"), None)
+            self._open_name = nxt
 
-        header = Card(size_hint_y=None, height=dp(92), spacing=dp(2))
-        title_row = BoxLayout(size_hint_y=None, height=dp(22))
-        title_row.add_widget(label(sess.get("dayName") or "Serbest Antrenman", size=14, bold=True, color=MUTED))
+        header = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(66),
+                           padding=[dp(16), dp(10), dp(16), dp(8)], spacing=dp(2))
+        bg_rect(header, CARD, radius=0)
+        title_row = BoxLayout(size_hint_y=None, height=dp(28), spacing=dp(8))
+        title_row.add_widget(heading(sess.get("dayName") or "Serbest Antrenman", size=20, height=dp(28)))
         if sess.get("isDeload"):
-            deload_tag = Label(text="DELOAD", font_name="Oswald", font_size=sp_(13), bold=True,
-                                color=ACCENT_DARK, size_hint=(None, None), size=(dp(62), dp(18)))
-            bg_rect(deload_tag, ACCENT)
-            title_row.add_widget(deload_tag)
+            wrap = BoxLayout(size_hint=(None, None), size=(dp(72), dp(28)), padding=(0, dp(3)))
+            wrap.add_widget(chip("DELOAD", ACCENT, ACCENT_DARK, width=dp(72)))
+            title_row.add_widget(wrap)
         header.add_widget(title_row)
-        tonnage = core.session_tonnage(sess)
-        tonnage_row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(6))
-        self._tonnage_lbl = mono_label(f"{to_display_weight(tonnage):g}", size=32, color=TEXT, bold=True, height=dp(44))
-        tonnage_row.add_widget(self._tonnage_lbl)
-        tonnage_row.add_widget(label(weight_unit(), size=14, color=MUTED, height=dp(44)))
-        header.add_widget(tonnage_row)
-        col.add_widget(header)
+        self._progress_lbl = label(progress_text(sess), size=13, color=MUTED, height=dp(18))
+        header.add_widget(self._progress_lbl)
+        ev = getattr(self, "_progress_ev", None)
+        if ev is None:
+            self._progress_ev = Clock.schedule_interval(lambda *_: self.refresh_progress(), 30)
 
+        scroll = ScrollView()
+        col = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(10),
+                        padding=[dp(12), dp(12), dp(12), dp(20)])
+        col.bind(minimum_height=col.setter("height"))
+        self._cards = {}
         for i, ex in enumerate(sess["exercises"]):
-            col.add_widget(self.exercise_card(state, sess, ex, i))
+            card = self.exercise_card(state, sess, ex, i)
+            self._cards[ex["name"]] = card
+            col.add_widget(card)
+        if not sess["exercises"]:
+            col.add_widget(label("Bu antrenmanda henüz hareket yok. Aşağıdan ekle.", color=MUTED))
 
-        add_ex = styled_button("+ HAREKET EKLE", color=RAISED, text_color=TEXT)
+        add_ex = styled_button("+ Hareket Ekle", color=RAISED, text_color=TEXT)
         add_ex.bind(on_release=lambda *_: self.add_adhoc_exercise())
         col.add_widget(add_ex)
-
-        finish = styled_button("Antrenmanı Bitir ve Kaydet")
+        finish = styled_button("Antrenmanı Bitir")
         finish.bind(on_release=lambda *_: self.finish_session_ui())
         col.add_widget(finish)
-
-        discard = styled_button("Antrenmanı Sil", color=(0.2, 0.1, 0.1, 1), text_color=DANGER)
+        discard = Button(text="Antrenmanı sil", size_hint_y=None, height=dp(40),
+                         background_color=TRANSPARENT, color=DANGER, font_size=sp_(14))
         discard.bind(on_release=lambda *_: self.confirm_discard_session())
         col.add_widget(discard)
-
         scroll.add_widget(col)
-        # Dinlenme sayaci ve "geri al" satiri kaydirma alaninin DISINDA, ustte
-        # sabit: set girerken ekran kaysa bile sayac hep gorunur.
+        self._scroll = scroll
+
         wrapper = BoxLayout(orientation="vertical")
+        wrapper.add_widget(header)
         wrapper.add_widget(self._build_undo_row())
         wrapper.add_widget(self._build_rest_bar())
         wrapper.add_widget(scroll)
         return wrapper
+
+    def open_exercise(self, name):
+        """Kapali bir hareket kartini acar (digerleri kapanir) ve ona kaydirir."""
+        self._open_name = name
+        self.render()
+        card = (getattr(self, "_cards", None) or {}).get(name)
+        sc = getattr(self, "_scroll", None)
+        if card is not None and sc is not None:
+            Clock.schedule_once(lambda *_: sc.scroll_to(card, padding=dp(10), animate=False), 0)
+
+    def refresh_progress(self):
+        app = App.get_running_app()
+        sess = app.state.get("activeSession")
+        lbl = getattr(self, "_progress_lbl", None)
+        if not sess:
+            ev = getattr(self, "_progress_ev", None)
+            if ev is not None:
+                ev.cancel()
+                self._progress_ev = None
+            return False
+        if lbl is not None:
+            lbl.text = progress_text(sess)
+        return None
+
+    # Eski ad (diger yerlerden cagriliyor olabilir)
+    def refresh_tonnage(self):
+        self.refresh_progress()
 
     # ------------------------------------------------------------------
     # Dinlenme sayaci
@@ -895,6 +957,13 @@ class ProgramScreen(Screen):
             lbl.text = f"DİNLENME  {fmt_clock(self._rest_default())}"
             lbl.color = MUTED
             btn.text = "BAŞLAT"
+        # Sade gorunum: serit sadece sayac calisirken / sure dolunca gorunur.
+        bar = getattr(self, "_rest_bar", None)
+        if bar is not None:
+            shown = mode != "idle"
+            bar.height = dp(52) if shown else 0
+            bar.opacity = 1 if shown else 0
+            bar.disabled = not shown
 
     def _build_rest_bar(self):
         bar = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(6),
@@ -913,6 +982,7 @@ class ProgramScreen(Screen):
         self._rest_minus, self._rest_plus = minus, plus
         for w in (self._rest_lbl, minus, plus, self._rest_btn):
             bar.add_widget(w)
+        self._rest_bar = bar
         self._rest_refresh()
         return bar
 
@@ -974,64 +1044,44 @@ class ProgramScreen(Screen):
         app.save()
         self.render(keep_scroll=True)
 
-    def _build_goal_selector(self, state):
-        """Program hedefi (Hipertrofi / Guc / Karma): hedefi girilmemis hareketlerin
-        tekrar araligini, buyuk adim esigini ve onerilen dinlenmeyi belirler."""
-        cur = core.program_goal(state)
-        box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
-        box.add_widget(label("HEDEF", size=12, bold=True, color=MUTED, height=dp(18)))
-        row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
-        for g in core.GOAL_ORDER:
-            prof = core.GOALS[g]
-            b = styled_button(prof["label"], color=SELECTED if g == cur else RAISED, text_color=TEXT,
-                              height=dp(40))
-            b.bind(on_release=lambda *_a, g=g: self.set_goal(g))
-            row.add_widget(b)
-        box.add_widget(row)
-        prof = core.GOALS[cur]
-        desc = label(f"Hedefi girilmemiş hareketlerde {prof['rep_min']}-{prof['rep_max']} tekrar, "
-                     f"dinlenme {fmt_clock(prof['rest'])}. Hareket başına Hedef girersen o geçerli olur.",
-                     size=12, color=FAINT)
-        box.add_widget(desc)
+    def _build_deload_strip(self, advice):
+        """Deload zamani geldiyse tek satirlik serit; dokununca aciklama penceresi."""
+        strip = ClickableRow(size_hint_y=None, height=dp(44), spacing=dp(8), padding=(dp(12), dp(12)))
+        bg_rect(strip, CARD)
+        strip.add_widget(label("DELOAD ZAMANI", size=14, bold=True, color=ACCENT, size_hint_x=None,
+                               width=dp(130)))
+        strip.add_widget(label(advice["reasons"][0] if advice["reasons"] else "", size=13, color=MUTED))
+        strip.add_widget(label("›", size=20, color=MUTED, size_hint_x=None, width=dp(16)))
+        strip.bind(on_release=lambda *_: self.open_deload_info(advice))
+        self._deload_strip = strip
+        return strip
 
-        def fit(*_):
-            box.height = dp(18) + dp(40) + desc.height + dp(8)
-        desc.bind(height=fit)
-        fit()
-        return box
-
-    def _build_deload_banner(self, advice):
-        """Deload zamani geldiyse Program ekraninda (antrenmani baslattigin yerde)
-        kisa uyari; ayrintisi Gelisim ekraninda."""
+    def open_deload_info(self, advice):
         app = App.get_running_app()
-        card = Card(size_hint_y=None, orientation="vertical", spacing=dp(6))
-        title = label("DELOAD ZAMANI", size=14, bold=True, color=ACCENT, height=dp(20))
-        why = label(" · ".join(advice["reasons"]) + ". Bir günü \"Deload\" ile başlat.",
-                    size=13, color=TEXT)
-        btn = styled_button("Bu hafta değil", color=RAISED, text_color=TEXT, height=dp(38))
+        content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(12), size_hint_y=None)
+        content.bind(minimum_height=content.setter("height"))
+        content.add_widget(label(" · ".join(advice["reasons"]) + ".", size=15, color=TEXT))
+        content.add_widget(label("Bir günü \"Deload\" ile başlat: set sayısı azalır, ağırlığı yaklaşık "
+                                 "%10-20 hafiflet. Bir hafta sonra normale dön.", size=13, color=MUTED))
+        row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
+        later = styled_button("Bu hafta değil", color=RAISED, text_color=TEXT, height=dp(44))
+        ok = styled_button("Tamam", height=dp(44))
+        row.add_widget(later)
+        row.add_widget(ok)
+        content.add_widget(row)
+        popup = Popup(title="Deload zamanı", content=content, size_hint=(0.9, None))
 
         def snooze(*_):
             core.snooze_deload(app.state)
             app.save()
+            popup.dismiss(animation=False)
             toast(app, "Deload uyarısı 1 hafta ertelendi")
             self.render(keep_scroll=True)
-        btn.bind(on_release=snooze)
-        for w in (title, why, btn):
-            card.add_widget(w)
-        card.bind(minimum_height=card.setter("height"))
-        return card
-
-    def set_goal(self, goal):
-        app = App.get_running_app()
-        if core.program_goal(app.state) == goal:
-            return
-        core.set_program_goal(app.state, goal)
-        prof = core.GOALS[goal]
-        # Hedef degisince onerilen dinlenme suresi de ona gecer (sonradan +/- ile degistirilebilir).
-        app.state.setdefault("settings", {})["restSeconds"] = core.clamp_rest_seconds(prof["rest"])
-        app.save()
-        toast(app, f"Hedef: {prof['label']} · dinlenme {fmt_clock(prof['rest'])}")
-        self.render(keep_scroll=True)
+        later.bind(on_release=snooze)
+        ok.bind(on_release=lambda *_: popup.dismiss(animation=False))
+        fit_popup_to_content(popup, content)
+        popup.open(animation=False)
+        return popup
 
     def ask_feel(self, session_id):
         """Antrenman sonu tek dokunusluk geri bildirim: Kolay / Tam yerinde / Cok zordu.
@@ -1039,6 +1089,10 @@ class ProgramScreen(Screen):
         app = App.get_running_app()
         content = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(12), size_hint_y=None)
         content.bind(minimum_height=content.setter("height"))
+        sess = next((s for s in app.state["history"] if s.get("id") == session_id), None)
+        if sess is not None:
+            content.add_widget(mono_label(session_summary(sess), size=15, bold=True, color=TEXT,
+                                          height=dp(22)))
         content.add_widget(label("Bir sonraki ağırlık önerileri buna göre ayarlanır.",
                                  size=13, color=MUTED))
         popup = Popup(title="Antrenman nasıldı?", content=content, size_hint=(0.9, None))
@@ -1070,8 +1124,13 @@ class ProgramScreen(Screen):
             saved = core.finish_session(app.state)
             self.stop_rest(refresh=False)
             self._clear_undo()
+            self._open_name = None
             app.save()
-            toast(app, "ANTRENMAN KAYDEDİLDİ" if saved else "Çalışma seti olmadığı için kaydedilmedi")
+            if saved:
+                newest = core._history_newest_first(app.state)[0]
+                toast(app, "ANTRENMAN KAYDEDİLDİ · " + session_summary(newest))
+            else:
+                toast(app, "Çalışma seti olmadığı için kaydedilmedi")
             self.render()
             if saved and (app.state.get("settings") or {}).get("askFeel", True):
                 self.ask_feel(core._history_newest_first(app.state)[0]["id"])
@@ -1142,34 +1201,40 @@ class ProgramScreen(Screen):
             "Bu harekete girdiğin setler varsa onlar da silinir.",
             on_confirm, confirm_text="Evet, Çıkar")
 
-    def exercise_card(self, state, sess, ex, idx):
-        # Onceden her set eklendiginde/silindiginde TUM ekran (basliktan diger
-        # tum hareket kartlarina kadar) yeniden ciziliyordu - bu da her "+" ya
-        # basista gozle gorulur bir kasmaya sebep oluyordu. Simdi sadece BU
-        # kart kendi icerigini yeniden kuruyor (card.clear_widgets() + rebuild),
-        # digerlerine dokunulmuyor; ustteki tonaj sayaci da ayrica hafifce
-        # guncelleniyor (bkz. self.refresh_tonnage).
-        app = App.get_running_app()
-        card = Card(size_hint_y=None, spacing=dp(4))
-        card.bind(minimum_height=card.setter("height"))
+    def open_suggestion_info(self, ex):
+        """Oneri satirina dokununca: onerinin nedeni ve ne yapilacagi."""
+        content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(12), size_hint_y=None)
+        content.bind(minimum_height=content.setter("height"))
+        content.add_widget(mono_label(f"{fmt_weight(ex['suggestedWeight'])} · {suggest_tag(ex)}", size=18,
+                                      bold=True, color=ACCENT if ex.get("suggestReason") == "ceiling" else TEXT,
+                                      height=dp(26)))
+        txt = suggest_text(ex)
+        content.add_widget(label(txt[:1].upper() + txt[1:] + ".", size=14, color=TEXT))
+        ok = styled_button("Tamam", color=RAISED, text_color=TEXT, height=dp(44))
+        content.add_widget(ok)
+        popup = Popup(title=f"Öneri · {ex['name']}", content=content, size_hint=(0.9, None))
+        ok.bind(on_release=lambda *_: popup.dismiss(animation=False))
+        fit_popup_to_content(popup, content)
+        popup.open(animation=False)
+        return popup
 
-        # KOK NEDEN (kod incelemesinde bulundu - "max_weight_for her set
-        # eklemede tum gecmisi tariyor"): rebuild() bir antrenman sirasinda
-        # bu harekete HER set eklendiginde/silindiginde YENIDEN cagriliyor
-        # ve HER seferinde core.max_weight_for() ile TUM gecmisi (yuzlerce
-        # seans olabilir) bastan taniyordu. Oysa prev_max, state["history"]'ye
-        # bakar - AKTIF seans icindeki set ekleme/silme HICBIR ZAMAN
-        # gecmisi degistirmez, yani bu deger bu kartin omru boyunca
-        # SABITTIR. Tekrar tekrar hesaplamak yerine BIR KEZ hesaplayip
-        # closure'da saklıyoruz.
+    def exercise_card(self, state, sess, ex, idx):
+        """Hareket karti. Kapaliyken tek satir (ad + set durumu); acikken oneri,
+        setler ve set ekleme formu. Set eklenince/silinince sadece BU kart
+        yeniden kurulur (tum ekran degil)."""
+        app = App.get_running_app()
+        card = Card(size_hint_y=None)
+        card.spacing = dp(6)
+        card.bind(minimum_height=card.setter("height"))
+        # prev_max gecmise bakar; aktif seanstaki set ekleme/silme gecmisi
+        # degistirmez - kartin omru boyunca sabit, bir kez hesaplanir.
         prev_max = core.max_weight_for(state, ex["name"])
-        # Son girilen CALISMA seti degerleri (gosterim biriminde): her setten sonra
-        # form oneriye/hedefe geri donmesin, kullanici ayni degerleri tekrar tekrar
-        # girmek zorunda kalmasin.
+        # Son girilen CALISMA seti degerleri: her setten sonra form oneriye geri
+        # donmesin, ayni degerler tekrar girilmek zorunda kalinmasin.
         last = {"w": None, "r": None, "rir": None}
 
         def open_edit(si):
-            """Girilmis bir setin agirlik/tekrar/RIR degerini duzeltme penceresi."""
+            """Girilmis bir setin agirlik/tekrar degerini duzeltme penceresi."""
             if si >= len(ex["sets"]):
                 return
             st = ex["sets"][si]
@@ -1194,11 +1259,9 @@ class ProgramScreen(Screen):
                 if w is None or not r:
                     toast(app, "Geçerli değer gir")
                     return
-                # Agirlik DEGISMEDIYSE depodaki kesin kg degeri korunur (lb
-                # yuvarlamasi kayitli veriyi sessizce oynatmasin).
+                # Agirlik DEGISMEDIYSE depodaki kesin kg degeri korunur.
                 new_w = st["weight"] if w == w0 else to_storage_kg(w)
                 try:
-                    # Eski kayitlarda RIR varsa korunur (ekranda gosterilmez).
                     core.update_set(state, idx, si, new_w, int(r), st.get("rir"))
                 except ValueError:
                     toast(app, "Geçerli değer gir")
@@ -1206,68 +1269,72 @@ class ProgramScreen(Screen):
                 popup.dismiss(animation=False)
                 app.save()
                 rebuild()
-                self.refresh_tonnage()
+                self.refresh_progress()
 
             save_btn.bind(on_release=do_save)
             popup.open(animation=False)
+
+        def build_collapsed(working, tsets):
+            status = card_status(ex)
+            row = ClickableRow(size_hint_y=None, height=dp(40), spacing=dp(8), padding=(0, dp(10)))
+            row.add_widget(label(ex["name"], size=15, bold=True,
+                                 color=MUTED if status == "done" else TEXT))
+            if status == "done":
+                right, rc = "TAMAM", ACCENT
+            elif tsets:
+                right, rc = f"{len(working)}/{tsets} set", MUTED
+            else:
+                right, rc = (f"{len(working)} set" if working else "başla ›"), MUTED
+            row.add_widget(mono_label(right, size=13, color=rc, halign="right",
+                                      size_hint_x=None, width=dp(84)))
+            row.bind(on_release=lambda *_: self.open_exercise(ex["name"]))
+            card.collapsed_row = row
+            card.add_widget(row)
 
         def rebuild(*_):
             card.clear_widgets()
             apply_card_status(card, card_status(ex))
             working = [s for s in ex["sets"] if not s.get("isWarmup")]
+            tsets = ex.get("targetSets")
+            card.expanded = (getattr(self, "_open_name", None) == ex["name"])
+            card.collapsed_row = None
+            card.suggest_row = None
+            if not card.expanded:
+                build_collapsed(working, tsets)
+                return
+
             head = BoxLayout(size_hint_y=None, height=dp(32))
-            head.add_widget(label(ex["name"], size=16, bold=True))
-            # dp(32): kod incelemesinde bulunan "dokunma hedefi cok kucuk"
-            # bulgusuna karsi - Android'in onerdigi ~44-48dp'ye tam
-            # ulasamasak da (satir yuksekligi/yogun liste gorunumu
-            # korunarak) ONCEKI dp(26)'dan belirgin sekilde buyutuldu.
+            head.add_widget(label(ex["name"], size=17, bold=True))
             rm_ex = Button(text="×", size_hint=(None, None), size=(ICON_BTN_SIZE, ICON_BTN_SIZE), background_color=TRANSPARENT, color=MUTED, font_size=sp_(18))
             rm_ex.bind(on_release=lambda *_: self.confirm_remove_exercise(sess, idx, ex["name"]))
             head.add_widget(rm_ex)
             card.add_widget(head)
-            tsets = ex.get("targetSets")
-            if tsets:
-                meta = f"{len(working)}/{tsets} SET" + (" · TAMAM" if len(working) >= tsets else "")
-            else:
-                meta = f"{len(working)} SET"
-            meta += (f" · ÖNCEKİ REKOR {fmt_weight(prev_max).upper()}" if prev_max else "")
-            card.add_widget(mono_label(meta, size=14, color=MUTED, height=dp(20)))
 
-            tgt = target_label(ex)
-            if tgt:
-                tgt_row = BoxLayout(size_hint_y=None, height=dp(22), spacing=dp(6))
-                tgt_row.add_widget(label("HEDEF", size=14, bold=True, color=MUTED, size_hint_x=None, width=dp(56)))
-                tgt_row.add_widget(mono_label(tgt, size=14, color=TEXT))
-                card.add_widget(tgt_row)
+            parts = [f"{len(working)}/{tsets} SET" if tsets else f"{len(working)} SET"]
+            if tsets and len(working) >= tsets:
+                parts.append("TAMAM")
+            lo, hi = ex.get("targetRepsMin"), ex.get("targetRepsMax")
+            if lo or hi:
+                parts.append(f"{lo or hi}-{hi or lo} TEKRAR" if lo != hi else f"{lo} TEKRAR")
+            if prev_max:
+                parts.append(f"REKOR {fmt_weight(prev_max).upper()}")
+            card.add_widget(mono_label(" · ".join(parts), size=13, color=MUTED, height=dp(18)))
+
             if ex.get("suggestedWeight") is not None:
-                txt = f"{fmt_weight(ex['suggestedWeight'])} — {suggest_text(ex)}"
-                # Artis zamani gelince satir vurgu renginde (en onemli oneri gozden
-                # kacmasin); diger durumlarda okunur acik metin, sadece etiket mavi.
                 go_up = ex.get("suggestReason") == "ceiling"
-                sug_lbl = label(txt, size=14, color=ACCENT if go_up else TEXT)
-                sug_row = BoxLayout(size_hint_y=None, height=dp(30), spacing=dp(6))
-                sug_row.add_widget(label("ÖNERİ", size=14, bold=True, color=ACCENT if go_up else STEEL,
-                                         size_hint_x=None, width=dp(56)))
-                sug_row.add_widget(sug_lbl)
-                # Gerekce uzun olabilir: satir, metnin yuksekligine gore buyur (kirpilmaz).
-                sug_lbl.bind(height=lambda _w, h: setattr(sug_row, "height", max(dp(30), h)))
-                card.add_widget(sug_row)
+                sug = ClickableRow(size_hint_y=None, height=dp(42), spacing=dp(8), padding=(dp(10), dp(11)))
+                bg_rect(sug, RAISED, radius=dp(8))
+                sug.add_widget(label("ÖNERİ", size=13, bold=True, color=ACCENT if go_up else STEEL,
+                                     size_hint_x=None, width=dp(52)))
+                sug.add_widget(mono_label(fmt_weight(ex["suggestedWeight"]), size=16, bold=True, color=TEXT))
+                sug.add_widget(mono_label(suggest_tag(ex), size=13, bold=True,
+                                          color=ACCENT if go_up else MUTED, halign="right"))
+                sug.add_widget(label("?", size=15, color=FAINT, size_hint_x=None, width=dp(14)))
+                sug.bind(on_release=lambda *_: self.open_suggestion_info(ex))
+                card.suggest_row = sug
+                card.add_widget(sug)
             if ex.get("note"):
-                # UX (kullanicidan gelen istek - "bazı hareketlere not
-                # eklemek istiyorum"): notun asil faydasi TAM DA antrenman
-                # SIRASINDA gorunmesi (ör. "dirsekleri içeride tut") - bu
-                # yuzden HEDEF/ONERI ile AYNI "etiket + metin" satir desenini
-                # kullaniyoruz, ama notlar (steppers'in aksine) uzun/coklu
-                # satir olabilecegi icin, sabit dp(30) yerine label()'in
-                # kendi (texture_size'a gore otomatik buyuyen, bkz. label()
-                # tanimindaki KOK NEDEN notu) yuksekligini satira da
-                # yansitiyoruz - not KIRPILMADAN tam okunabilsin.
-                note_lbl = label(ex["note"], size=14, color=MUTED)
-                note_row = BoxLayout(size_hint_y=None, height=dp(30), spacing=dp(6))
-                note_row.add_widget(label("NOT", size=14, bold=True, color=MUTED, size_hint_x=None, width=dp(56)))
-                note_row.add_widget(note_lbl)
-                note_lbl.bind(height=lambda _w, h: setattr(note_row, "height", max(dp(30), h)))
-                card.add_widget(note_row)
+                card.add_widget(label(ex["note"], size=13, color=FAINT))
 
             work_no = 0
             for si, s in enumerate(ex["sets"]):
@@ -1276,88 +1343,79 @@ class ProgramScreen(Screen):
                     work_no += 1
                 flag = "ISI" if s.get("isWarmup") else str(work_no)
                 row.add_widget(mono_label(f"{flag}", size=14, color=MUTED, width=dp(28)))
-                # Satirin sol kismi (agirlik x tekrar + RIR rozeti) dokunulabilir:
-                # dokununca set duzenleme penceresi acilir.
+                # agirlik x tekrar: dokununca set duzenleme penceresi
                 tap = ClickableRow(size_hint_x=1, spacing=dp(6))
-                tap.add_widget(mono_label(f"{fmt_weight(s['weight'])} × {s['reps']}", size=14,
-                                           color=FAINT if s.get("isWarmup") else TEXT))
+                tap.add_widget(mono_label(f"{fmt_weight(s['weight'])} × {s['reps']}", size=15,
+                                          color=FAINT if s.get("isWarmup") else TEXT))
                 tap.bind(on_release=lambda *_a, j=si: open_edit(j))
                 row.add_widget(tap)
                 rm = Button(text="×", size_hint=(None, None), size=(ICON_BTN_SIZE, ICON_BTN_SIZE), background_color=TRANSPARENT, color=MUTED, font_size=sp_(17))
+
                 def do_remove(*_a, j=si):
                     removed = core.remove_set(state, idx, j)
                     app.save()
                     rebuild()
-                    self.refresh_tonnage()
+                    self.refresh_progress()
                     self.offer_undo(idx, ex["name"], j, removed)
                 rm.bind(on_release=do_remove)
                 row.add_widget(rm)
                 card.add_widget(row)
 
-            # Set eklerken kullanilan agirlik/tekrar/RIR alanlari - klavye
-            # acmayan +/- sayaci (bkz. make_stepper() tanimindaki not).
+            # Set formu: klavyesiz +/- (agirliga dokununca sayi tus takimi)
             _sw = ex.get("suggestedWeight") or ex.get("targetWeight")
             _w0 = last["w"] if last["w"] is not None else round_display_weight(to_display_weight(_sw))
             _r0 = last["r"] if last["r"] is not None else ex.get("targetRepsMin")
-            w_step = _form_weight_step(state, ex["name"])
-            form = BoxLayout(size_hint_y=None, height=dp(58), spacing=dp(8))
-            # max_val: sayaç mekanizmasında (make_stepper/make_hold) olası bir
-            # hatada bile deger anlamsiz seviyelere (500kg+) kacamasin diye
-            # ek bir güvenlik siniri - gercek dunya agirliklarinin cok
-            # üzerinde bir tavan.
             w_max = 500 if weight_unit() == "kg" else 1100
+            form = BoxLayout(size_hint_y=None, height=dp(58), spacing=dp(8))
             w_stepper = make_stepper(f"Ağırlık ({weight_unit()})", _w0,
-                                      step=w_step, decimals=True, max_val=w_max, manual=True)
+                                     step=_form_weight_step(state, ex["name"]), decimals=True,
+                                     max_val=w_max, manual=True)
             r_stepper = make_stepper("Tekrar", _r0, step=1)
             form.add_widget(w_stepper)
             form.add_widget(r_stepper)
             card.add_widget(form)
 
-            extra = BoxLayout(size_hint_y=None, height=dp(58), spacing=dp(8))
-            warm_toggle = ToggleButton(text="Isınma Seti", background_normal="", background_down="", background_color=RAISED, color=TEXT)
-            extra.add_widget(warm_toggle)
-            card.add_widget(extra)
-
-            add_btn = styled_button("+ Seti Ekle", color=ACCENT, text_color=(0.07, 0.08, 0.06, 1))
-            card.add_widget(add_btn)
+            actions = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+            warm_toggle = ToggleButton(text="Isınma", background_normal="", background_down="",
+                                       background_color=RAISED, color=TEXT, size_hint_x=None, width=dp(92))
+            warm_toggle.bind(state=lambda w, st_: setattr(w, "background_color", SELECTED if st_ == "down" else RAISED))
+            add_btn = styled_button("+ Seti Ekle", color=ACCENT, text_color=(0.07, 0.08, 0.06, 1), height=dp(48))
+            actions.add_widget(warm_toggle)
+            actions.add_widget(add_btn)
+            card.add_widget(actions)
 
             def submit(*_):
                 w = w_stepper.value
                 r = r_stepper.value
-                # 0 kg GECERLI (barfiks/dips/sinav gibi vucut agirligi hareketleri);
-                # sadece bos agirlik ya da 0 tekrar reddedilir.
+                # 0 kg GECERLI (vucut agirligi); bos agirlik ya da 0 tekrar reddedilir.
                 if w is None or not r:
                     toast(app, "Geçerli değer gir")
                     return
-                rir = None
                 is_warm = warm_toggle.state == "down"
-                # Kullanici agirligi kendi sectigi birimde (kg ya da lb) girdi -
-                # depoya HER ZAMAN kg olarak yaziyoruz (bkz. dosyanin basindaki
-                # birim-sistemi notu).
                 try:
-                    is_pr = core.add_set(state, idx, to_storage_kg(w), int(r), is_warmup=is_warm, rir=rir)
+                    is_pr = core.add_set(state, idx, to_storage_kg(w), int(r), is_warmup=is_warm, rir=None)
                 except ValueError:
                     toast(app, "Geçerli değer gir")
                     return
                 if not is_warm:
-                    last.update(w=w, r=int(r), rir=rir)
+                    last.update(w=w, r=int(r))
                 app.save()
                 if is_pr:
                     toast(app, "YENİ REKOR — PR!")
                 if not is_warm:
                     self.start_rest()
+                self.refresh_progress()
+                if card_status(ex) == "done":
+                    # Hedef setler bitti: siradaki tamamlanmamis harekete gec.
+                    exs = sess["exercises"]
+                    order = exs[idx + 1:] + exs[:idx]
+                    nxt = next((e["name"] for e in order if card_status(e) != "done"), None)
+                    if nxt is not None:
+                        self.open_exercise(nxt)
+                        return
                 rebuild()
-                self.refresh_tonnage()
 
             add_btn.bind(on_release=submit)
 
         rebuild()
         return card
-
-    def refresh_tonnage(self):
-        """Set eklendiginde/silindiginde SADECE ustteki tonaj sayacini gunceller;
-        tum ekrani yeniden cizmekten (ve bunun yarattigi kasmadan) kacinir."""
-        app = App.get_running_app()
-        sess = app.state.get("activeSession")
-        if sess and getattr(self, "_tonnage_lbl", None) is not None:
-            self._tonnage_lbl.text = f"{to_display_weight(core.session_tonnage(sess)):g}"

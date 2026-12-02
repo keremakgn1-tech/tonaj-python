@@ -55,7 +55,7 @@ from kivy.uix.label import Label
 from kivy.uix.button import Button
 from kivy.uix.popup import Popup
 from kivy.uix.textinput import TextInput
-from kivy.graphics import Color, RoundedRectangle, Line
+from kivy.graphics import Color, RoundedRectangle
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.recycleview.views import RecycleDataViewBehavior
 from kivy.metrics import dp
@@ -93,7 +93,19 @@ TRANSPARENT = (0, 0, 0, 0)
 # sakin, acik gri bir dolguyla gosterilir.
 SELECTED = (0x5C/255, 0x62/255, 0x6E/255, 1)
 ACTION_QUIET = DIVIDER   # ikincil eylem dugmesi (dinlenme BASLAT/ATLA, GERI AL) dolgusu
-ACCENT_TEXT = (0.07, 0.08, 0.06, 1)  # ACCENT (limon yeşili) zemin üzerindeki koyu metin rengi - styled_button() varsayılanı
+ACCENT_TEXT = (0.07, 0.08, 0.06, 1)
+
+# Acilir pencereler (Popup) temaya uysun: Kivy'nin varsayilan mavi ayirici cizgisi
+# yerine sessiz kenarlik rengi, baslik Oswald.
+from kivy.lang import Builder as _Builder  # noqa: E402
+_Builder.load_string(f"""
+<Popup>:
+    separator_color: {list(BORDER)}
+    separator_height: dp(1)
+    title_font: "Oswald"
+    title_size: "18sp"
+    title_color: {list(TEXT)}
+""")  # ACCENT (limon yeşili) zemin üzerindeki koyu metin rengi - styled_button() varsayılanı
 
 # KOK NEDEN (Task 19 - kod incelemesinde bulundu - "tutarsiz ikon-buton dp()
 # sihirli sayilari"): satir ici kucuk "ikon" butonlari (gun sirasi ↑/↓,
@@ -361,6 +373,23 @@ def styled_button(text, color=ACCENT, text_color=ACCENT_TEXT, **kw):
     return btn
 
 
+def heading(text, size=24, color=TEXT, height=None):
+    """Ekran/kart basligi (Oswald, sola dayali, tek satir, tasarsa kisaltilir)."""
+    lbl = Label(text=tr_upper(text), font_name="Oswald", font_size=sp_(size), color=color,
+                halign="left", valign="middle", shorten=True, shorten_from="right",
+                size_hint_y=None, height=height if height is not None else dp(size + 10))
+    lbl.bind(size=lambda *_: setattr(lbl, "text_size", lbl.size))
+    return lbl
+
+
+def chip(text, bg, fg, width=None, height=None):
+    """Kucuk etiket rozeti (SIRADA, DELOAD, ARTIR...)."""
+    c = Label(text=text, font_name="Oswald", font_size=sp_(12), bold=True, color=fg,
+              size_hint=(None, None), size=(width or dp(len(text) * 8 + 20), height or dp(22)))
+    bg_rect(c, bg, radius=dp(11))
+    return c
+
+
 def label(text, size=16, color=TEXT, bold=False, halign="left", **kw):
     # KOK NEDEN (silme onay popup'larinda ustteki satirlarin kaybolmasi /
     # "yazilar gozukmuyor" sikayeti): text_size, hem genislik HEM YUKSEKLIK
@@ -494,7 +523,7 @@ def open_number_pad(title, initial, on_ok, decimals=True, min_val=0, max_val=Non
 
 
 def make_stepper(hint, val, step=1, decimals=False, min_val=0, max_val=None,
-                  btn_width=None, row_height=None, manual=False):
+                  btn_width=None, row_height=None, manual=False, on_change=None):
     """Uygulamadaki HER sayisal deger girisi icin ortak, klavye ACMAYAN
     bileşen. Android'de bazi cihazlarda (dogrulandi: Samsung + Gboard)
     herhangi bir TextInput'a dokunulup klavye acilinca uygulama tamamen
@@ -544,6 +573,8 @@ def make_stepper(hint, val, step=1, decimals=False, min_val=0, max_val=None,
             new = min(max_val, new)
         box.value = new
         refresh()
+        if on_change is not None:
+            on_change(box.value)
 
     def make_hold(delta, btn):
         # KOK NEDEN 1 (video ile bildirilen "takildi" hatasi): Android'de bazi
@@ -599,6 +630,8 @@ def make_stepper(hint, val, step=1, decimals=False, min_val=0, max_val=None,
             def got(v):
                 box.value = float(v)
                 refresh()
+                if on_change is not None:
+                    on_change(box.value)
             open_number_pad(hint, box.value, got, decimals=decimals, min_val=min_val, max_val=max_val)
 
         tap.bind(on_release=open_pad)
@@ -735,160 +768,136 @@ class _PickerRow(RecycleDataViewBehavior, Button):
             self._pick_cb()
 
 
-def history_card_height(exercises):
-    """_HistorySessionRow'un yuksekligini, RecycleView satiri GERCEKTEN
-    kurulmadan ONCE hesaplar - RecycleView, kaydirma sinirlarini dogru
-    belirleyebilmek icin her satirin yuksekligini widget'lar kurulmadan
-    ONCE (rv.data icindeki "height" anahtarindan) bilmek zorunda (bkz.
-    _HistorySessionRow'daki KOK NEDEN notu). Bu ARITMETIK hesap guvenilir,
-    cunku asagidaki sabitler _HistorySessionRow'un GERCEKTEN kurdugu
-    padding/spacing/satir-yuksekligi degerleriyle BIREBIR AYNI (ikisi
-    birbirine kenetli - biri degisirse digeri de guncellenmeli).
+HIST_PAD = dp(12)
+HIST_HEAD_H = dp(40)
+HIST_SUMMARY_H = dp(18)
+HIST_SPACING = dp(6)
+HIST_EX_NAME_H = dp(22)
+HIST_SET_ROW_H = dp(24)
+HIST_SET_COLS = 3
+HIST_SUB_H = dp(18)
+HIST_EX_PAD = dp(8)
 
-    KOK NEDEN (kullanicidan gelen ekran goruntusu - Gecmis ekraninda
-    yazilarin ust uste bindigi/"bozuk" gorundugu bulgu): bu fonksiyon
-    ESKIDEN her hareket icin SABIT bir row_h=dp(48) kullaniyordu - ama
-    _HistorySessionRow._build_content() bir hareketin "hedef" bilgisi
-    varsa (targetSets/targetRepsMin/targetRepsMax/targetWeight) o satira
-    EK bir alt satir (sub_row, dp(18) + dp(3) spacing) ekliyordu. Sabit
-    dp(48) bu ekstra alt satiri HESABA KATMIYORDU, yani hedefi olan HER
-    hareket icin gercek icerik, RecycleView'in ona ayirdigi yukseklikten
-    ~dp(21) daha uzun oluyordu. RecycleView her satiri, kendisine
-    SOYLENEN (ve gercekte kucuk kalan) yukseklikte konumlandirdigi icin
-    icerik bir SONRAKI satirin uzerine tasiyor, bu da coklu hareketli
-    (ozellikle hedefli) oturumlarda ust uste binen/karisik metin olarak
-    gorunuyordu.
 
-    DUZELTME: artik hareket SAYISI degil, hareketlerin KENDISI aliniyor -
-    her biri icin gercekte hedefi olup olmadigina bakilip yuksekligi ona
-    gore (hedefliyse ekstra sub_row payiyla) hesaplaniyor."""
-    pad = dp(12) * 2   # Card-benzeri dikey padding (ust + alt)
-    head_h = dp(34)    # tarih/tonaj baslik satiri
-    row_pad = dp(12)   # her hareket satirinin kendi ust+alt paddingi (0, dp(6), 0, dp(6))
-    top_h = dp(20)     # her hareket satirinin ilk (isim/agirlik) satiri
-    sub_h = dp(18)     # hedefi olan hareketlerde eklenen ikinci (karsilastirma) satiri
-    sub_spacing = dp(3)  # top_h ile sub_h arasindaki bosluk (sadece hedefliyse)
-    spacing = dp(6)    # Card-benzeri cocuklar-arasi bosluk
+def _has_target(ex):
+    return bool(ex.get("targetSets") or ex.get("targetRepsMin")
+                or ex.get("targetRepsMax") or ex.get("targetWeight"))
 
-    total = pad + head_h
-    for ex in exercises:
-        has_target = bool(ex.get("targetSets") or ex.get("targetRepsMin")
-                           or ex.get("targetRepsMax") or ex.get("targetWeight"))
-        row_h = row_pad + top_h + ((sub_spacing + sub_h) if has_target else 0)
-        total += row_h + spacing
+
+def _hist_exercise_height(ex):
+    n = len(ex["sets"])
+    rows = max(1, -(-n // HIST_SET_COLS))
+    return (HIST_EX_PAD + HIST_EX_NAME_H + rows * HIST_SET_ROW_H
+            + (HIST_SUB_H if _has_target(ex) else 0))
+
+
+def history_card_height(exercises, expanded=False):
+    """_HistorySessionRow yuksekligi, satir KURULMADAN once (RecycleView her
+    satirin yuksekligini onceden bilmek zorunda). Asagidaki sabitler
+    _HistorySessionRow'un gercekte kurdugu olculerle BIREBIR ayni.
+    Kapali kart: baslik + ozet satiri. Acik kart: + her hareket (ad satiri,
+    3'erli set izgarasi, hedefliyse karsilastirma satiri)."""
+    total = HIST_PAD * 2 + HIST_HEAD_H + HIST_SPACING + HIST_SUMMARY_H
+    if expanded:
+        for ex in exercises:
+            total += HIST_SPACING + _hist_exercise_height(ex)
     return total
 
 
 class _HistorySessionRow(RecycleDataViewBehavior, BoxLayout):
-    """Gecmis ekrani (screens/history.py) icin RecycleView satir gorunumu.
-
-    KOK NEDEN (UX incelemesi - kullanicidan gelen istek, "Gecmis ekrani hic
-    sayfalanmiyor/virtualize edilmiyor"): HistoryScreen.render() ONCEDEN
-    state["history"]'deki HER antrenman icin (aylarca kullanildikca
-    yuzlercesi birikebilir) tam bir kart widget'i (baslik + HER hareket
-    satiri + karsilastirma alt satirlari) kuruyordu - ekranda o an gorunen
-    sadece bir avucu olsa bile HEPSI ayni anda bellekte/widget agacinda
-    duruyordu. Hareket secici popup'inda (Task 17, bkz. _PickerRow)
-    uygulanan AYNI RecycleView deseni burada da uygulandi: SINIRLI sayida
-    (yalnizca EKRANDA GORUNEN + kucuk bir tampon) bu sinifin ornegi
-    olusturulup kaydirma sirasinda YENIDEN KULLANILIR.
-
-    _PickerRow'dan FARKI: oradaki satirlarin hepsi AYNI (tek satirlik,
-    sabit yukseklikte) iken buradaki her kart FARKLI sayida hareket
-    icerebilir - yani yuksekligi DEGISKEN. Bu yuzden HistoryScreen.render()
-    her oturum icin history_card_height(n) ile yuksekligi ONCEDEN
-    (widget hic kurulmadan) hesaplayip rv.data'daki ilgili girdiye
-    "height"/"size_hint_y" olarak koyuyor.
-
-    Icerik/davranis (tarih, tonaj, hareket satirlari, hedef karsilastirmasi,
-    silme onayi) HistoryScreen.session_card()'in ONCEKI halinden BIREBIR
-    AYNI - sadece bir Card dondüren bir metod yerine, RecycleView'in
-    yeniden kullanabildigi bir widget SINIFI oldu.
-    """
+    """Gecmis ekrani (screens/history.py) icin RecycleView satir gorunumu:
+    sadece ekranda gorunen kadar satir widget'i kurulur, kaydirmada yeniden
+    kullanilir. Kapaliyken ozet (tarih, gun, tonaj, hareket/set sayisi);
+    basliga dokununca hareketler ve setler acilir. Setler 3'erli izgarada
+    gosterilir (uzun/ondalikli set listeleri artik tasmaz)."""
 
     def __init__(self, **kw):
         super().__init__(**kw)
         self.orientation = "vertical"
-        self.padding = dp(12)
-        self.spacing = dp(6)
+        self.padding = HIST_PAD
+        self.spacing = HIST_SPACING
         bg_rect(self, CARD)
         self._on_delete_cb = None
+        self._on_toggle_cb = None
 
     def refresh_view_attrs(self, rv, index, data):
         self.clear_widgets()
         self._on_delete_cb = data.get("on_delete")
-        self._build_content(data["session"])
+        self._on_toggle_cb = data.get("on_toggle")
+        self._build_content(data["session"], bool(data.get("expanded")))
         return super().refresh_view_attrs(rv, index, {})
 
-    def _build_content(self, s):
+    def _build_content(self, s, expanded):
         from datetime import datetime
         dt = datetime.fromtimestamp(s["startedAt"] / 1000)
         tonnage = core.session_tonnage(s)
-        head = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(8))
+        head = ClickableRow(size_hint_y=None, height=HIST_HEAD_H, spacing=dp(8))
         title_col = BoxLayout(orientation="vertical")
-        title_col.add_widget(label(dt.strftime("%d.%m.%Y"), size=15, bold=True, height=dp(18)))
-        if s.get("dayName"):
-            title_col.add_widget(label(s["dayName"], size=14, color=MUTED, height=dp(18)))
+        title_col.add_widget(mono_label(dt.strftime("%d.%m.%Y"), size=15, color=TEXT, height=dp(20)))
+        title_col.add_widget(mono_label(s.get("dayName") or "Serbest antrenman", size=13, color=MUTED,
+                                        bold=False, height=dp(20)))
         head.add_widget(title_col)
-        head.add_widget(mono_label(fmt_weight(tonnage), size=15, color=ACCENT, bold=True, halign="right"))
+        head.add_widget(mono_label(fmt_weight(tonnage), size=15, color=TEXT, bold=True, halign="right",
+                                   height=HIST_HEAD_H))
         del_btn = Button(text="×", size_hint=(None, None), size=(ICON_BTN_SIZE, ICON_BTN_SIZE),
-                          background_color=TRANSPARENT, color=MUTED, font_size=sp_(18))
+                         background_color=TRANSPARENT, color=MUTED, font_size=sp_(18))
         del_btn.bind(on_release=lambda *_: self._on_delete_cb() if self._on_delete_cb else None)
         head.add_widget(del_btn)
+        head.bind(on_release=lambda *_: self._on_toggle_cb() if self._on_toggle_cb else None)
+        self.head_row = head
         self.add_widget(head)
 
-        # Once set girilmis hareketler, sonra "SET GIRILMEDI" olanlar - boylece
-        # goz once tamamlanani tarar, bos olanlar listenin sonuna cekilir.
-        def sort_key(ex):
-            done = any(not st.get("isWarmup") for st in ex["sets"])
-            return (0 if done else 1)
-        sorted_exercises = sorted(s["exercises"], key=sort_key)
+        n_ex = sum(1 for e in s["exercises"] if any(not st.get("isWarmup") for st in e["sets"]))
+        n_sets = sum(1 for e in s["exercises"] for st in e["sets"] if not st.get("isWarmup"))
+        feel = {"easy": "kolay", "ok": "tam yerinde", "hard": "çok zor"}.get(s.get("feel"))
+        summary = f"{n_ex} hareket · {n_sets} set" + (f" · {feel}" if feel else "")
+        summary += "  ·  gizle" if expanded else "  ·  ayrıntı için dokun"
+        if s.get("isDeload"):
+            summary = "deload · " + summary
+        self.add_widget(mono_label(summary, size=12.5, color=FAINT, bold=False, height=HIST_SUMMARY_H))
+        if not expanded:
+            return
 
-        for i, ex in enumerate(sorted_exercises):
+        # Once set girilmis hareketler, sonra bos olanlar
+        exercises = sorted(s["exercises"], key=lambda e: 0 if any(not st.get("isWarmup") for st in e["sets"]) else 1)
+        for ex in exercises:
             cmp = core.history_exercise_compare(ex)
             is_empty = cmp["delta"][0] == "none"
-            # KOK NEDEN (kullanicidan gelen ekran goruntusu - Gecmis
-            # ekraninda yazilarin ust uste bindigi bulgu): bu satir eskiden
-            # her zaman SABIT dp(48) yukseklikteydi, ama hedefi olan bir
-            # hareket icin asagida BIR satir daha (sub_row, dp(18)+dp(3)
-            # spacing) ekleniyordu - sabit dp(48) bunu HESABA KATMIYORDU,
-            # yani hedefli hareketlerde icerik kendi satirinin sinirlarini
-            # tasiyordu. DUZELTME: yukseklik artik hedefi olup olmamasina
-            # gore hesaplaniyor (bkz. history_card_height() - AYNI formul,
-            # ikisi kenetli: biri degisirse digeri de guncellenmeli).
-            row_h = dp(12) + dp(20) + ((dp(3) + dp(18)) if cmp["hasTarget"] else 0)
-            row = BoxLayout(orientation="vertical", size_hint_y=None, height=row_h, spacing=dp(3),
-                             padding=(0, dp(6), 0, dp(6)))
-            if i > 0:
-                with row.canvas.before:
-                    Color(*DIVIDER)
-                    rline = Line(points=[0, row.top, row.width, row.top], width=dp(1))
-                row.bind(pos=lambda w, *_, ln=rline: setattr(ln, 'points', [w.x, w.top, w.right, w.top]),
-                         size=lambda w, *_, ln=rline: setattr(ln, 'points', [w.x, w.top, w.right, w.top]))
-            name_color = FAINT if is_empty else TEXT
-            top = BoxLayout(size_hint_y=None, height=dp(20), spacing=dp(6))
-            top.add_widget(label(ex["name"], size=14, color=name_color, bold=not is_empty))
-            actual = "  ".join(f"{to_display_weight(st['weight']):g}×{st['reps']}" for st in ex["sets"]) or "—"
-            top.add_widget(mono_label(actual, size=14, color=(FAINT if is_empty else TEXT), halign="right"))
-            row.add_widget(top)
-            if cmp["hasTarget"]:
+            block = BoxLayout(orientation="vertical", size_hint_y=None,
+                              height=_hist_exercise_height(ex), padding=(0, HIST_EX_PAD, 0, 0))
+            block.add_widget(mono_label(ex["name"], size=14, color=FAINT if is_empty else TEXT,
+                                        height=HIST_EX_NAME_H))
+            grid = GridLayout(cols=HIST_SET_COLS, size_hint_y=None, row_force_default=True,
+                              row_default_height=HIST_SET_ROW_H,
+                              height=max(1, -(-len(ex["sets"]) // HIST_SET_COLS)) * HIST_SET_ROW_H)
+            if not ex["sets"]:
+                grid.add_widget(mono_label("set girilmedi", size=13, color=FAINT, bold=False,
+                                           height=HIST_SET_ROW_H))
+            for st in ex["sets"]:
+                txt = f"{to_display_weight(st['weight']):g} × {st['reps']}"
+                if st.get("isWarmup"):
+                    txt = "ısı " + txt
+                grid.add_widget(mono_label(txt, size=13.5, color=FAINT if st.get("isWarmup") else TEXT,
+                                           bold=False, height=HIST_SET_ROW_H))
+            block.add_widget(grid)
+            if _has_target(ex):
                 dtxt = cmp["delta"][1] or ""
                 if cmp.get("weightDiffKg") is not None and not dtxt:
                     d = to_display_weight(cmp["weightDiffKg"])
-                    arrow = "▲ +" if d > 0 else "▼ "
-                    dtxt = f"{arrow}{d:g} {weight_unit().upper()}"
+                    dtxt = f"{'+' if d > 0 else ''}{d:g} {weight_unit()}"
                 color = {"up": ACCENT, "down": DANGER, "eq": STEEL, "none": FAINT}.get(cmp["delta"][0], FAINT)
                 sets_badge = cmp.get("setsBadge")
                 if sets_badge and sets_badge[2] == "under":
-                    incomplete_txt = f"{sets_badge[0]}/{sets_badge[1]} SET"
-                    dtxt = f"{incomplete_txt} · {dtxt}" if dtxt else incomplete_txt
+                    inc = f"{sets_badge[0]}/{sets_badge[1]} set"
+                    dtxt = f"{inc} · {dtxt}" if dtxt else inc
                     color = DANGER
-                sub_row = BoxLayout(size_hint_y=None, height=dp(18), spacing=dp(6))
-                sub_row.add_widget(mono_label("hedef " + target_label(ex), size=13, color=FAINT))
+                sub = BoxLayout(size_hint_y=None, height=HIST_SUB_H, spacing=dp(6))
+                sub.add_widget(mono_label("hedef " + target_label(ex), size=12.5, color=FAINT, bold=False,
+                                          height=HIST_SUB_H))
                 if dtxt:
-                    sub_row.add_widget(mono_label(dtxt, size=13, color=color, halign="right", bold=True))
-                row.add_widget(sub_row)
-            self.add_widget(row)
+                    sub.add_widget(mono_label(dtxt, size=12.5, color=color, halign="right", height=HIST_SUB_H))
+                block.add_widget(sub)
+            self.add_widget(block)
 
 
 _DAY_NAME_RE = re.compile(r'^\s*(\d+)\s*\.\s*G[üu]n\s*:\s*(.+?)\s*(?:\(([^)]*)\))?\s*$', re.IGNORECASE)

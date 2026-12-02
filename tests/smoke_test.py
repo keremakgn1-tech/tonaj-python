@@ -96,6 +96,20 @@ def top_popup(title=None):
     return None
 
 
+def _explain(screen=None):
+    """Acik hareket kartindaki ONERI satirina dokunup aciklama penceresindeki
+    tum metni dondurur (pencereyi kapatir). Oneri yoksa ''."""
+    screen = screen or program_screen
+    rows = [w for w in screen.walk() if getattr(w, "suggest_row", None) is not None]
+    if not rows:
+        return ""
+    rows[0].suggest_row.dispatch("on_release")
+    pop = top_popup()
+    txt = " ".join(w.text for w in pop.walk() if hasattr(w, "text") and isinstance(w.text, str))
+    pop.dismiss(animation=False)
+    return txt.lower()   # aciklama cumle basi buyuk harfle baslar
+
+
 # KOK NEDEN (Task 17 - hareket secici popup'i RecycleView'e gecti): eskiden
 # bu testler popup icindeki her esleşen hareket icin GERCEKTEN olusturulmus
 # bir Button widget'ini walk() ile arayip dogrudan tikliyordu - o zaman
@@ -561,6 +575,9 @@ safe("pick exercise -> open target editor", step_pick_first_exercise_and_open_ta
 def step_use_steppers_in_target_editor_and_save():
     popup = top_popup("Hedef")
     assert popup is not None, "Hedef popup not found"
+    # Temel alanlar (set, tekrar min/max, agirlik) onde; digerleri "Diger ayarlar"da
+    assert len(find_all_text(popup, "+")) == 4, "ilk acilista sadece 4 temel sayac olmali"
+    click(find_text(popup, "DİĞER AYARLAR"))
     plus_buttons = find_all_text(popup, "+")
     minus_buttons = [w for w in popup.walk() if hasattr(w, "text") and w.text in ("−", "-")]
     # Set, tekrar min, tekrar max, agirlik, artis adimi, dinlenme (RIR kaldirildi)
@@ -674,7 +691,7 @@ safe("removing an exercise mid-session requires confirmation", step_remove_exerc
 def step_discard_session_requires_confirm():
     go("program")
     program_screen.render()
-    discard_btn = find_text(program_screen, "ANTRENMANI SİL")
+    discard_btn = find_text(program_screen, "Antrenmanı sil")
     assert discard_btn is not None, "Antrenmanı Sil button not found"
     assert app.state["activeSession"] is not None
     click(discard_btn)  # should only open a confirm popup
@@ -703,7 +720,7 @@ def step_start_and_finish_session_normally():
     assert start_btn is not None
     click(start_btn)
     program_screen.render()
-    finish_btn = find_text(program_screen, "ANTRENMANI BİTİR VE KAYDET")
+    finish_btn = find_text(program_screen, "ANTRENMANI BİTİR")
     assert finish_btn is not None, "finish button not found"
     n_before = len(app.state["history"])
 
@@ -724,7 +741,7 @@ def step_start_and_finish_session_normally():
         core.add_exercise_to_session(app.state, "Squat")
         core.add_set(app.state, 0, 60, 8)
     program_screen.render()
-    click(find_text(program_screen, "ANTRENMANI BİTİR VE KAYDET"))
+    click(find_text(program_screen, "ANTRENMANI BİTİR"))
     assert app.state["activeSession"] is None
     assert len(app.state["history"]) == n_before + 1, "finished session should land in history"
 
@@ -778,10 +795,19 @@ def step_history_screen_uses_recycleview_and_shows_all_sessions():
     assert len(rv.data) == 2, "rv.data iki oturumu da icermeli"
     h1_exercises = app.state["history"][0]["exercises"]
     h2_exercises = app.state["history"][1]["exercises"]
-    assert rv.data[0]["height"] == history_card_height(h1_exercises), (
+    by_id = {d["session"]["id"]: d for d in rv.data}
+    assert by_id["h1"]["height"] == history_card_height(h1_exercises), (
         "1 hareketli (hedefli) oturumun yuksekligi yanlis hesaplandi")
-    assert rv.data[1]["height"] == history_card_height(h2_exercises), (
+    assert by_id["h2"]["height"] == history_card_height(h2_exercises), (
         "2 hareketli (hedefsiz) oturumun yuksekligi yanlis hesaplandi")
+    assert [d["session"]["id"] for d in rv.data] == ["h2", "h1"], "en yeni antrenman en ustte olmali"
+    # dokununca ayrinti acilir/kapanir ve yukseklik ona gore guncellenir
+    history_screen.toggle_session("h1")
+    by_id = {d["session"]["id"]: d for d in rv.data}
+    assert by_id["h1"]["expanded"] is True
+    assert by_id["h1"]["height"] == history_card_height(h1_exercises, True) > history_card_height(h1_exercises)
+    history_screen.toggle_session("h1")
+    assert {d["session"]["id"]: d for d in rv.data}["h1"]["expanded"] is False
     # KOK NEDEN DUZELTMESI (kullanicidan gelen ekran goruntusu - Gecmis
     # ekraninda yazilarin ust uste bindigi/"bozuk" gorundugu bulgu):
     # hedefli bir hareket, hedefsiz olandan dp(21) daha fazla yer kaplar
@@ -790,12 +816,12 @@ def step_history_screen_uses_recycleview_and_shows_all_sessions():
     # oturumlarin GERCEK yuksekligi RecycleView'e SOYLENENDEN fazlaydi ve
     # icerik bir SONRAKI satirin uzerine tasiyordu. Burada bu farki
     # dogrudan dogruluyoruz.
-    assert history_card_height(h1_exercises) > history_card_height([{"name": "Squat", "sets": []}]), (
+    assert history_card_height(h1_exercises, True) > history_card_height([{"name": "Squat", "sets": []}], True), (
         "hedefli bir hareketin yuksekligi, hedefsiz olandan BUYUK olmali "
         "(ekstra karsilastirma satiri icin) - aksi halde Gecmis "
         "ekraninda icerik bir sonraki satirin uzerine tasar")
-    assert rv.data[0]["session"]["exercises"][0]["name"] == "Squat"
-    assert rv.data[1]["session"]["exercises"][0]["name"] == "Bench Press"
+    assert by_id["h1"]["session"]["exercises"][0]["name"] == "Squat"
+    assert by_id["h2"]["session"]["exercises"][0]["name"] == "Bench Press"
 
     # KOK NEDEN DUZELTMESI (kullanicidan gelen GERCEK hata - Hareket Seç
     # popup'i tamamen bosti): daha once burada "RecycleView bu test
@@ -839,7 +865,7 @@ def step_history_screen_uses_recycleview_and_shows_all_sessions():
     # gercek bir Button.dispatch('on_release') ile AYNI kod yolu
     # (shared._HistorySessionRow._build_content'teki del_btn.bind ile
     # BIREBIR ayni callback).
-    rv.data[0]["on_delete"]()
+    next(d for d in rv.data if d["session"]["id"] == "h1")["on_delete"]()
     popup = top_popup("Antrenmanı Sil")
     assert popup is not None, "silme onay popup'i acilmadi"
     evet_btn = find_text(popup, "EVET, SİL", exact=False)
@@ -987,7 +1013,7 @@ def step_settings_shows_build_stamp():
     # bu testte oldugu gibi, placeholder olarak gorunur - o da kabul).
     go("settings")
     settings_screen.on_pre_enter()
-    build_lbl = find_text(settings_screen, "Build: " + main.BUILD_STAMP, exact=True)
+    build_lbl = find_text(settings_screen, main.BUILD_STAMP, exact=False)
     assert build_lbl is not None, "Ayarlar ekraninda 'Build: ...' satiri bulunamadi"
 
 safe("settings screen shows a build stamp", step_settings_shows_build_stamp)
@@ -1151,6 +1177,8 @@ def step_exercise_note_save_and_display():
     Clock.tick()
     popup = top_popup("Hedef")
     assert popup is not None, "Hedef popup'i acilmadi"
+    assert not [w for w in popup.walk() if isinstance(w, TextInput)], "not alani 'Diger ayarlar'da olmali"
+    click(find_text(popup, "DİĞER AYARLAR"))
 
     note_boxes = [w for w in popup.walk() if isinstance(w, TextInput)]
     assert len(note_boxes) == 1, "Hedef popup'inda tam olarak bir not kutusu olmali"
@@ -1166,8 +1194,6 @@ def step_exercise_note_save_and_display():
         "not state'e kaydedilmedi"
 
     program_screen.render()
-    assert find_text(program_screen, "dizleri dışarı doğru it", exact=False) is not None, \
-        "kaydedilen not gun kartinda onizleme olarak gorunmuyor"
 
     # Hedef popup'ini tekrar acinca ONCEDEN girilen not GERI YUKLENMELI
     # (targetSets/targetRepsMin gibi diger tum alanlarla AYNI davranis).
@@ -1180,7 +1206,7 @@ def step_exercise_note_save_and_display():
         "Hedef popup'i tekrar acilinca onceki not geri yuklenmedi"
     popup2.dismiss(animation=False)
 
-safe("exercise note: save in Hedef popup, persists, and previews in day card",
+safe("exercise note: save in Hedef popup (Diğer ayarlar), persists, reopens expanded",
      step_exercise_note_save_and_display)
 
 
@@ -1468,6 +1494,7 @@ def step_hedef_popup_fits_phone_window_and_scrolls():
         Clock.tick()
         popup = top_popup("Hedef")
         assert popup is not None
+        click(find_text(popup, "DİĞER AYARLAR"))
         for _ in range(3):
             Clock.tick()
         assert popup.height <= Window.height * 0.9 + 1, f"popup ekrana sigmiyor: {popup.height}"
@@ -1764,21 +1791,23 @@ def step_suggestion_line_explains_why():
     app.state["history"] = [_hist_session("Leg Press", [(100, 12)] * 3, 1000, "h1", day["id"])]
     core.start_session(app.state, day["id"])
     go("program"); program_screen.render()
-    assert find_text(program_screen, "tavandasın (1/2 antrenman)", exact=False) is not None, "bekleme gerekcesi yok"
+    assert find_text(program_screen, "AYNI · 1/2") is not None, "kisa etiket yok"
+    assert "tavandasın (1/2 antrenman)" in _explain(), "bekleme gerekcesi yok"
     assert find_text(program_screen, "RIR", exact=False) is None, "RIR arayuzde gorunmemeli"
     app.state["activeSession"] = None
 
     app.state["history"].insert(0, _hist_session("Leg Press", [(100, 12)] * 3, 2000, "h2", day["id"]))
     core.start_session(app.state, day["id"])
     program_screen.render()
-    assert find_text(program_screen, "artış zamanı", exact=False) is not None, "artis gerekcesi yok"
+    assert "artış zamanı" in _explain(), "artis gerekcesi yok"
     assert find_text(program_screen, "102.5", exact=False) is not None
+    assert find_text(program_screen, "ARTIR") is not None
     app.state["activeSession"] = None
 
     app.state["history"][0] = _hist_session("Leg Press", [(100, 12)] * 2, 2000, "h2", day["id"])
     core.start_session(app.state, day["id"])
     program_screen.render()
-    assert find_text(program_screen, "2/3 set yapılmış", exact=False) is not None, "eksik set gerekcesi yok"
+    assert "2/3 set yapılmış" in _explain(), "eksik set gerekcesi yok"
     app.state["activeSession"] = None
     app.state["history"] = []
 
@@ -1797,6 +1826,7 @@ def step_increment_step_chooser_in_hedef_popup_changes_form_step_and_suggestion(
     program_screen.open_target_editor(day, "Leg Press")
     popup = top_popup("Hedef")
     assert popup is not None
+    click(find_text(popup, "DİĞER AYARLAR"))
     assert find_text(popup, "Artış adımı (makineye göre)", exact=False) is not None
     chooser = _chooser(popup)
     assert chooser.value is None, "dokunulmadan varsayilan (None) kalmali"
@@ -1885,8 +1915,8 @@ def step_settings_default_increment_step_saves_and_applies():
     # ayarlar ekraninda tek sayac var (birim/yazi tipi vb. dugmedir)
     assert len(plus) == 1, len(plus)
     for _ in range(10):
-        click(plus[0])                     # 2.5 -> 5.0
-    click(find_text(settings_screen, "ADIMI KAYDET", exact=False) or find_text(settings_screen, "Adımı Kaydet"))
+        click(plus[0])                     # 2.5 -> 5.0 (aninda kaydedilir, ayri dugme yok)
+    assert find_text(settings_screen, "ADIMI KAYDET", exact=False) is None
     assert app.state["settings"]["defaultIncrementKg"] == 5.0
     assert core.increment_for("Barbell Curl", app.state) == 5.0
     assert core.increment_for("Ab Wheel Rollout", app.state) == 0
@@ -1992,8 +2022,8 @@ def step_suggestion_line_highlights_only_when_it_is_time_to_increase():
     program_screen.render()
     etiket = find_text(program_screen, "ÖNERİ")
     assert tuple(etiket.color) == tuple(sh.ACCENT), "artis zamaninda etiket vurgu renginde olmali"
-    line = find_text(program_screen, "artış zamanı", exact=False)
-    assert tuple(line.color) == tuple(sh.ACCENT)
+    tag = find_text(program_screen, "ARTIR")
+    assert tuple(tag.color) == tuple(sh.ACCENT)
     app.state["activeSession"] = None
     app.state["history"] = []
 
@@ -2009,9 +2039,10 @@ def step_ad_hoc_exercise_shows_increase_suggestion():
     core.start_session(app.state)                 # serbest antrenman
     core.add_exercise_to_session(app.state, "Leg Press")
     go("program"); program_screen.render()
-    assert find_text(program_screen, "artış zamanı", exact=False) is not None, "ad-hoc harekette artis onerisi yok"
+    txt = _explain()
+    assert "artış zamanı" in txt, "ad-hoc harekette artis onerisi yok"
     assert find_text(program_screen, "102.5", exact=False) is not None
-    assert find_text(program_screen, "aralığı 8-12 kullanıldı", exact=False) is not None, "varsayilan aralik belirtilmeli"
+    assert "aralığı 8-12 kullanıldı" in txt, "varsayilan aralik belirtilmeli"
     w = _card_steppers(program_screen)[0]
     assert w.value == 102.5, f"form oneriyle acilmali: {w.value}"
     app.state["activeSession"] = None
@@ -2030,8 +2061,12 @@ def step_weight_stepper_is_always_half_kg_and_accepts_manual_entry():
     for n in ("Squat", "Leg Curl"):
         core.add_exercise_to_session(app.state, n)
     go("program"); program_screen.render()
-    ws = [w for w in program_screen.walk() if hasattr(w, "value_tap")]
-    assert len(ws) == 2, "her hareketin agirlik sayaci dokunulabilir olmali"
+    ws = []
+    for n in ("Leg Curl", "Squat"):           # tek hareket odakli: sirayla ac
+        program_screen.open_exercise(n)
+        found = [w for w in program_screen.walk() if hasattr(w, "value_tap")]
+        assert len(found) == 1, "sadece acik hareketin formu gorunmeli; agirlik dokunulabilir olmali"
+        ws.append(found[0])
     for w in ws:
         w.value = 40.0
         plus = find_all_text(w, "+")[0]
@@ -2070,7 +2105,8 @@ def step_weight_stepper_is_always_half_kg_and_accepts_manual_entry():
     click(find_text(pad, "İPTAL"))
     assert top_popup("Ağırlık (kg)") is None and w.value == 46.25, "iptal degeri degistirmemeli"
 
-    # elle girilen deger seti gercekten bu agirlikla ekler
+    # elle girilen deger seti gercekten bu agirlikla ekler (acik kart: Squat)
+    w = [x for x in program_screen.walk() if hasattr(x, "value_tap")][0]
     w.value_tap.dispatch("on_release")
     pad = top_popup("Ağırlık (kg)")
     for k in ("5", "2", ".", "5"):
@@ -2101,29 +2137,32 @@ def step_goal_selector_changes_default_range_and_rest():
     app.state["history"] = []
     app.state["program"]["goal"] = "hypertrophy"
     app.state["settings"]["restSeconds"] = 90
-    go("program"); program_screen.render()
+    go("settings"); settings_screen.render()
     for t in ("HİPERTROFİ", "GÜÇ", "KARMA"):
-        assert find_text(program_screen, t) is not None, f"hedef secici yok: {t}"
-    assert find_text(program_screen, "8-12 tekrar", exact=False) is not None
-    click(find_text(program_screen, "GÜÇ"))
+        assert find_text(settings_screen, t) is not None, f"hedef secici yok: {t}"
+    assert find_text(settings_screen, "8-12 tekrar", exact=False) is not None
+    click(find_text(settings_screen, "GÜÇ"))
     assert app.state["program"]["goal"] == "strength"
     assert app.state["settings"]["restSeconds"] == 180, "guc hedefinde dinlenme 3:00 olmali"
-    assert find_text(program_screen, "3-6 tekrar", exact=False) is not None
+    assert find_text(settings_screen, "3-6 tekrar", exact=False) is not None
+    go("program"); program_screen.render()
+    assert find_text(program_screen, "Hedef: Güç · 3-6 tekrar", exact=False) is not None
     # guc hedefinde 6 tekrar = tavan -> hedefsiz harekette artis onerisi
     app.state["history"] = [_hist_session("Squat", [(100, 6)] * 3, 1000, "g1"),
                             _hist_session("Squat", [(100, 6)] * 3, 2000, "g2")]
     core.start_session(app.state)
     core.add_exercise_to_session(app.state, "Squat")
     program_screen.render()
-    assert find_text(program_screen, "artış zamanı", exact=False) is not None
-    assert find_text(program_screen, "Güç hedefinin aralığı 3-6", exact=False) is not None
+    txt = _explain()
+    assert "artış zamanı" in txt
+    assert "güç hedefinin aralığı 3-6" in txt
     app.state["activeSession"] = None
-    go("program"); program_screen.render()
-    click(find_text(program_screen, "HİPERTROFİ"))
+    go("settings"); settings_screen.render()
+    click(find_text(settings_screen, "HİPERTROFİ"))
     assert app.state["program"]["goal"] == "hypertrophy" and app.state["settings"]["restSeconds"] == 90
     app.state["history"] = []
 
-safe("program: goal selector sets default rep range, rest and suggestions",
+safe("settings: goal selector sets default rep range, rest and suggestions",
      step_goal_selector_changes_default_range_and_rest)
 
 
@@ -2198,14 +2237,16 @@ def step_return_and_backoff_texts():
     core.start_session(app.state)
     core.add_exercise_to_session(app.state, "Squat")
     go("program"); program_screen.render()
-    assert find_text(program_screen, "20 gündür yapmadın", exact=False) is not None
+    assert find_text(program_screen, "HAFİF BAŞLA") is not None
+    assert "20 gündür yapmadın" in _explain()
     assert _card_steppers(program_screen)[0].value == 95.0
     app.state["activeSession"] = None
     app.state["history"] = [_hist_session("Row", [(60, 9)] * 3, 1000 + i, f"b{i}") for i in range(4)]
     core.start_session(app.state)
     core.add_exercise_to_session(app.state, "Row")
     program_screen.render()
-    assert find_text(program_screen, "yeni en iyi yok", exact=False) is not None
+    assert find_text(program_screen, "HAFİFLE") is not None
+    assert "yeni en iyi yok" in _explain()
     assert _card_steppers(program_screen)[0].value == 52.5
     app.state["activeSession"] = None
     app.state["history"] = []
@@ -2282,6 +2323,88 @@ def step_deload_banner_and_snooze():
     app.state["history"] = []
 
 safe("deload: banner on program + gelişim, snooze, cleared after deload", step_deload_banner_and_snooze)
+
+
+def step_focused_workout_accordion_and_auto_advance():
+    app.state["activeSession"] = None
+    app.state["program"]["days"] = []
+    app.state["history"] = []
+    day = core.add_program_day(app.state)
+    for n in ("Squat", "Leg Press", "Calf Raise"):
+        core.set_day_exercise_target(app.state, day["id"], n, target_sets=2, target_reps_min=8, target_reps_max=12)
+    core.start_session(app.state, day["id"])
+    program_screen._open_name = None
+    go("program"); program_screen.render()
+    cards = program_screen._cards
+    assert cards["Squat"].expanded and not cards["Leg Press"].expanded and not cards["Calf Raise"].expanded, \
+        "sadece ilk hareket acik olmali"
+    assert len(find_all_text(program_screen, "+ SETİ EKLE")) == 1, "tek set ekleme formu olmali"
+    assert find_text(program_screen, "0/2 set") is not None, "kapali kartta set durumu gorunmeli"
+    assert find_text(program_screen, "0/3 hareket tamam", exact=False) is not None
+    # dinlenme seridi bosta gizli
+    assert program_screen._rest_bar.height == 0 and program_screen.rest_mode() == "idle"
+
+    # kapali karta dokununca o acilir, digeri kapanir
+    program_screen._cards["Calf Raise"].collapsed_row.dispatch("on_release")
+    assert program_screen._cards["Calf Raise"].expanded and not program_screen._cards["Squat"].expanded
+    program_screen.open_exercise("Squat")
+
+    # Squat'in 2 hedef setini bitirince siradaki (Leg Press) kendiliginden acilir
+    for _ in range(2):
+        w, r = _card_steppers(program_screen)[:2]
+        w.value, r.value = 100.0, 8
+        click(find_text(program_screen, "+ SETİ EKLE"))
+    assert program_screen._open_name == "Leg Press", program_screen._open_name
+    assert program_screen._cards["Leg Press"].expanded
+    assert find_text(program_screen, "TAMAM") is not None, "biten hareket kapali kartta TAMAM gostermeli"
+    assert find_text(program_screen, "1/3 hareket tamam", exact=False) is not None
+    # calisma seti sonrasi dinlenme seridi gorunur
+    assert program_screen.rest_mode() == "running" and program_screen._rest_bar.height > 0
+    click(find_text(program_screen, "ATLA"))
+    assert program_screen._rest_bar.height == 0
+
+    # bitirince ozet: tonaj ve set sayisi
+    _FEEL_POPUPS_KEEP[0] = True
+    try:
+        program_screen.finish_session_ui()
+        pop = top_popup("Antrenman nasıldı?")
+        assert pop is not None
+        assert find_text(pop, "1600kg · 2 set", exact=False) is not None, "bitis ozeti yok"
+        pop.dismiss(animation=False)
+    finally:
+        _FEEL_POPUPS_KEEP[0] = False
+    app.state["history"] = []
+
+safe("workout: one exercise open at a time, auto-advance, hidden rest bar, finish summary",
+     step_focused_workout_accordion_and_auto_advance)
+
+
+def step_planner_is_simple_and_deload_strip_opens_info():
+    app.state["activeSession"] = None
+    app.state["program"]["days"] = []
+    app.state["settings"].pop("deloadSnoozeUntil", None)
+    core.add_program_day(app.state)
+    app.state["history"] = [_gs("Squat", [(100, 8)] * 3, 7 * w + 1, f"p{w}") for w in range(6)]
+    program_screen.edit_mode = False
+    go("program"); program_screen.render()
+    assert find_text(program_screen, "HİPERTROFİ") is None, "hedef secici artik Ayarlar'da"
+    assert find_text(program_screen, "Hedef: Hipertrofi", exact=False) is not None
+    assert find_text(program_screen, "Günü sil") is None, "silme sadece Duzenle modunda"
+    program_screen._deload_strip.dispatch("on_release")
+    pop = top_popup("Deload zamanı")
+    assert pop is not None, "deload aciklama penceresi acilmadi"
+    click(find_text(pop, "BU HAFTA DEĞİL"))
+    assert top_popup("Deload zamanı") is None
+    assert app.state["settings"].get("deloadSnoozeUntil", 0) > core.now_ms()
+    assert find_text(program_screen, "DELOAD ZAMANI") is None
+    program_screen.edit_mode = True
+    program_screen.render()
+    assert find_text(program_screen, "Günü sil") is not None
+    program_screen.edit_mode = False
+    app.state["history"] = []
+    app.state["settings"].pop("deloadSnoozeUntil", None)
+
+safe("planner: simple view, deload strip -> info popup -> snooze", step_planner_is_simple_and_deload_strip_opens_info)
 
 
 print()

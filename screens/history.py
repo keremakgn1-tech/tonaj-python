@@ -25,7 +25,7 @@ from kivy.clock import Clock
 import core
 from shared import (
     MUTED,
-    confirm_dialog, label, _HistorySessionRow, history_card_height, _find_scrollview,
+    confirm_dialog, label, _HistorySessionRow, history_card_height, _find_scrollview, heading,
 )
 
 
@@ -94,21 +94,51 @@ class HistoryScreen(Screen):
         # gelen orijinal davranis) ters kronolojik sirada tutulmuyor olabilir
         # (bkz. core.add) - session_card sirasi ONCEKI kodda state["history"]
         # sirasiyla AYNIYDI, burada da ayni sira korunuyor (davranis degismedi).
-        rv.data = [
-            {
-                "session": s,
-                "on_delete": (lambda sid=s["id"]: self.confirm_delete_session(sid)),
-                "height": history_card_height(s["exercises"]),
+        if not hasattr(self, "_expanded"):
+            self._expanded = set()
+        sessions = core._history_newest_first(state)
+
+        def item(sess):
+            sid = sess["id"]
+            exp = sid in self._expanded
+            return {
+                "session": sess,
+                "expanded": exp,
+                "on_delete": (lambda sid=sid: self.confirm_delete_session(sid)),
+                "on_toggle": (lambda sid=sid: self.toggle_session(sid)),
+                "height": history_card_height(sess["exercises"], exp),
                 "size_hint_y": None,
             }
-            for s in state["history"]
-        ]
-        self.add_widget(rv)
+
+        self._item = item
+        self._rv = rv
+        rv.data = [item(sess) for sess in sessions]
+        page = BoxLayout(orientation="vertical")
+        top = BoxLayout(size_hint_y=None, height=dp(54), padding=[dp(14), dp(14), dp(14), 0])
+        top.add_widget(heading("Geçmiş", size=26, height=dp(40)))
+        page.add_widget(top)
+        page.add_widget(rv)
+        self.add_widget(page)
 
         if prev_scroll_y is not None:
             def restore(*_):
                 rv.scroll_y = prev_scroll_y
             Clock.schedule_once(restore, 0)
+
+    def toggle_session(self, session_id):
+        """Kartin ayrintilarini ac/kapat (sadece o kartin verisi degisir)."""
+        if session_id in self._expanded:
+            self._expanded.discard(session_id)
+        else:
+            self._expanded.add(session_id)
+        rv = getattr(self, "_rv", None)
+        if rv is None:
+            return
+        for i, d in enumerate(rv.data):
+            if d["session"]["id"] == session_id:
+                rv.data[i] = self._item(d["session"])
+                break
+        rv.refresh_from_data()
 
     def confirm_delete_session(self, session_id):
         app = App.get_running_app()

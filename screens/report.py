@@ -25,7 +25,7 @@ import core
 from shared import (
     MUTED, TEXT, ACCENT, DANGER, STEEL, FAINT, RAISED,
     weight_unit, to_display_weight, fmt_weight, Card, label, mono_label, WeeklyBarChart,
-    styled_button, fit_popup_to_content, toast,
+    styled_button, fit_popup_to_content, toast, heading,
 )
 
 STATUS_TEXT = {"up": "gelişiyor", "down": "düşüşte", "flat": "sabit", "stall": "duraklama",
@@ -80,8 +80,10 @@ class ReportScreen(Screen):
         state = app.state
         self.clear_widgets()
         scroll = ScrollView()
-        col = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(10), padding=dp(12))
+        col = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(10),
+                        padding=[dp(14), dp(14), dp(14), dp(20)])
         col.bind(minimum_height=col.setter("height"))
+        col.add_widget(heading("Gelişim", size=26, height=dp(40)))
 
         if not state["history"]:
             col.add_widget(label("Henüz veri yok. İlk antrenmanını kaydedince gelişimin burada görünecek.",

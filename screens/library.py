@@ -39,7 +39,7 @@ import core
 from shared import (
     MUTED, FAINT, ACCENT, RAISED, TEXT, fmt_weight, Card, label, mono_label,
     exercise_search_input, styled_button, fit_popup_to_content, toast,
-    make_increment_chooser,
+    make_increment_chooser, heading,
 )
 
 
@@ -116,9 +116,12 @@ class LibraryScreen(Screen):
         names_sorted = sorted(names)
 
         root_col = BoxLayout(orientation="vertical")
+        top = BoxLayout(size_hint_y=None, height=dp(54), padding=[dp(14), dp(14), dp(14), 0])
+        top.add_widget(heading("Hareketler", size=26, height=dp(40)))
+        root_col.add_widget(top)
 
         if names_sorted:
-            header = BoxLayout(size_hint_y=None, height=dp(44), padding=(dp(12), 0, dp(12), 0))
+            header = BoxLayout(size_hint_y=None, height=dp(52), padding=(dp(12), dp(8), dp(12), 0))
             search = exercise_search_input(hint="Hareketlerde ara…")
             header.add_widget(search)
             root_col.add_widget(header)
@@ -142,7 +145,7 @@ class LibraryScreen(Screen):
                 row.bind(on_release=lambda _w, nm=n: self.open_rename(nm))
                 info = BoxLayout(orientation="vertical")
                 info.add_widget(label(n, size=14, bold=True, height=dp(20)))
-                info.add_widget(mono_label(f"{len(pts)} antrenman · ad ve artış adımı için dokun", size=13, color=MUTED, height=dp(18)))
+                info.add_widget(mono_label(f"{len(pts)} antrenman · düzenlemek için dokun", size=13, color=MUTED, height=dp(18)))
                 row.add_widget(info)
                 pr_col = BoxLayout(orientation="vertical", size_hint_x=None, width=dp(70))
                 # HATA DUZELTMESI: pts bossa (bu harekete hic set girilmemisse - ör.
