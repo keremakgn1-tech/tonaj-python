@@ -51,7 +51,7 @@ class LibraryScreen(Screen):
     def on_pre_enter(self):
         self.render()
 
-    def open_rename(self, old_name):
+    def open_rename(self, old_name, on_done=None):
         """Hareketi yeniden adlandir: core.rename_exercise() adi program,
         gecmis ve aktif seansta toplu degistirir (gecmis KAYBOLMAZ).
         Klavye yuzeyi: exercise_search_input() ile ayni tek satirlik
@@ -82,6 +82,8 @@ class LibraryScreen(Screen):
                 app.save()
                 close()
                 self.render()
+                if on_done:
+                    on_done()
                 toast(app, "Artış adımı kaydedildi")
                 return
             ok, msg = core.rename_exercise(app.state, old_name, name_in.text)
@@ -92,6 +94,8 @@ class LibraryScreen(Screen):
                 app.save()
                 close()
                 self.render()
+                if on_done:
+                    on_done()
                 toast(app, msg)
             else:
                 toast(app, msg)
@@ -103,6 +107,7 @@ class LibraryScreen(Screen):
         row.add_widget(cancel); row.add_widget(save)
         content.add_widget(row)
         popup.open(animation=False)
+        return popup
 
     def render(self):
         app = App.get_running_app()

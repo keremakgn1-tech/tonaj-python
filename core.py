@@ -496,7 +496,13 @@ MIN_INCREMENT_STEP_KG = 0.25
 
 
 def default_increment_kg(state):
-    """Genel (kullanicinin Ayarlar'dan sectigi) varsayilan artis adimi, kg."""
+    """Aktif programin varsayilan artis adimi (kg); program kural icermiyorsa
+    Ayarlar'daki eski deger."""
+    prog_rules = ((state or {}).get("program") or {}).get("rules")
+    if isinstance(prog_rules, dict) and _num(prog_rules.get("defaultIncrementKg")) is not None:
+        v = _num(prog_rules.get("defaultIncrementKg"))
+        if MIN_INCREMENT_STEP_KG <= v <= MAX_INCREMENT_STEP_KG:
+            return v
     v = _num(((state or {}).get("settings") or {}).get("defaultIncrementKg"))
     if v is not None and MIN_INCREMENT_STEP_KG <= v <= MAX_INCREMENT_STEP_KG:
         return v
@@ -593,6 +599,7 @@ def default_state():
         "history": [],
         "library": [],
         "program": {"days": [], "goal": DEFAULT_GOAL},
+        "programLibrary": [],
         "muscleGroups": {},
         "incrementOverrides": {},
         "incrementSteps": {},
@@ -747,6 +754,46 @@ def _sanitize_session(sess):
     return sess
 
 
+def _sanitize_program(prog, settings):
+    """Program profilini onarir. Eski tek-program verisini GOC ettirir: kimlik,
+    ad ("Programim"), bolunme ("custom"), haftalik gun sayisi ve ilerleme
+    kurallari (eskiden Ayarlar'daydi) eksikse eklenir. Gunler/hareketler aynen."""
+    prog = dict(prog)
+    if prog.get("goal") not in GOALS:
+        prog["goal"] = DEFAULT_GOAL
+    if isinstance(prog.get("days"), list):
+        days = []
+        for d in prog["days"]:
+            if not isinstance(d, dict):
+                continue
+            d = dict(d)
+            d.setdefault("id", uid())
+            d.setdefault("name", "Gün")
+            d["exercises"] = [
+                dict(e, name=clean_name(e.get("name")))
+                for e in d.get("exercises", []) if isinstance(e, dict) and clean_name(e.get("name"))
+            ] if isinstance(d.get("exercises"), list) else []
+            days.append(d)
+        prog["days"] = days
+    else:
+        prog["days"] = []
+    prog.setdefault("id", uid())
+    if not isinstance(prog.get("name"), str) or not prog["name"].strip():
+        prog["name"] = "Programım"
+    if prog.get("split") not in SPLITS:
+        prog["split"] = "custom"
+    dpw = _num(prog.get("daysPerWeek"))
+    prog["daysPerWeek"] = int(min(7, max(1, dpw))) if dpw is not None else max(1, min(7, len(prog["days"]) or 3))
+    rules = prog.get("rules") if isinstance(prog.get("rules"), dict) else {}
+    settings = settings or {}
+    prog["rules"] = _clean_rules({
+        "progressionSessions": rules.get("progressionSessions", settings.get("progressionSessions")),
+        "defaultIncrementKg": rules.get("defaultIncrementKg", settings.get("defaultIncrementKg")),
+        "deloadWeeks": rules.get("deloadWeeks"),
+    }, prog["goal"])
+    return prog
+
+
 def sanitize_state(data):
     """Diskten okunan ya da ice aktarilan bir state'i ONARIR: eksik
     anahtarlari varsayilanlarla doldurur, kucuk tip/aralik hatalarini
@@ -798,22 +845,11 @@ def sanitize_state(data):
     if isinstance(st["library"], list):
         st["library"] = [clean_name(n) for n in st["library"] if clean_name(n)]
     prog = st.get("program")
-    if isinstance(prog, dict) and prog.get("goal") not in GOALS:
-        prog["goal"] = DEFAULT_GOAL
-    if isinstance(prog, dict) and isinstance(prog.get("days"), list):
-        days = []
-        for d in prog["days"]:
-            if not isinstance(d, dict):
-                continue
-            d = dict(d)
-            d.setdefault("id", uid())
-            d.setdefault("name", "Gün")
-            d["exercises"] = [
-                dict(e, name=clean_name(e.get("name")))
-                for e in d.get("exercises", []) if isinstance(e, dict) and clean_name(e.get("name"))
-            ] if isinstance(d.get("exercises"), list) else []
-            days.append(d)
-        prog["days"] = days
+    if isinstance(prog, dict):
+        st["program"] = _sanitize_program(prog, settings)
+    lib = st.get("programLibrary")
+    st["programLibrary"] = [_sanitize_program(p, settings) for p in lib
+                            if isinstance(p, dict)] if isinstance(lib, list) else []
     act = st.get("activeSession")
     if isinstance(act, dict):
         act = _sanitize_session(act)
@@ -1198,7 +1234,7 @@ def suggested_weight_for(state, name, target_min, target_max, target_sets=None, 
         target_min, target_max = prof["rep_min"], prof["rep_max"]
     elif target_max is None:
         target_max = target_min
-    need = 1 if _num((state.get("settings") or {}).get("progressionSessions")) == 1 else 2
+    need = program_rules(state)["progressionSessions"]
     inc = increment_for(name, state)
     now = now_ms() if now is None else now
 
@@ -1757,6 +1793,9 @@ def set_default_increment_kg(state, step_kg):
     if v is None or not (MIN_INCREMENT_STEP_KG <= v <= MAX_INCREMENT_STEP_KG):
         raise ValueError("gecersiz artis adimi")
     state.setdefault("settings", {})["defaultIncrementKg"] = round(v, 4)
+    prog = state.get("program")
+    if isinstance(prog, dict) and isinstance(prog.get("rules"), dict):
+        prog["rules"]["defaultIncrementKg"] = round(v, 4)
 
 
 # ---------------------------------------------------------------------------
@@ -1862,9 +1901,12 @@ def deload_advice(state, now=None):
     snooze = _num((state.get("settings") or {}).get("deloadSnoozeUntil"))
     if snooze is not None and now < snooze:
         return res
-    if res["weeks"] >= DELOAD_WEEKS_HARD:
+    hard = program_rules(state)["deloadWeeks"] if isinstance((state.get("program") or {}).get("rules"), dict) \
+        else DELOAD_WEEKS_HARD
+    soft = max(3, hard - 2)
+    if res["weeks"] >= hard:
         res["reasons"].append(f"{res['weeks']} haftadır deload yapmadın")
-    elif res["weeks"] >= DELOAD_WEEKS_SOFT:
+    elif res["weeks"] >= soft:
         if len(res["stalled"]) >= 2:
             res["reasons"].append(f"{len(res['stalled'])} hareket duraklamada")
         if res["hard_recent"] >= 2:
@@ -1956,3 +1998,252 @@ def recent_prs(state, limit=10):
     prs = [p for p in compute_all_prs(state) if not p.get("first")]
     prs.sort(key=lambda p: -p["date"])
     return prs[:limit]
+
+
+# ---------------------------------------------------------------------------
+# Program profilleri: birden fazla program (biri aktif), programa ozel
+# ilerleme kurallari ve sablondan program olusturma.
+#
+# Aktif program state["program"]'da (tum eski kod oradan okumaya devam eder),
+# diger programlar state["programLibrary"] listesinde. Etkinlestirmek = yer
+# degistirmek. Hareket gecmisi programdan BAGIMSIZ (isimle eslesir), program
+# degistirince kaybolmaz.
+# ---------------------------------------------------------------------------
+DEFAULT_DELOAD_WEEKS = {"hypertrophy": 6, "strength": 5, "mixed": 6}
+DELOAD_WEEK_CHOICES = (4, 5, 6, 8)
+
+# (hareket, ana hareket mi?) - ana hareketler daha agir/az tekrar hedefi alir.
+_C, _I = True, False
+SPLITS = {
+    "full": {
+        "label": "Tam vücut", "desc": "Her antrenmanda tüm vücut · yeni başlayanlar için",
+        "days_hint": "2–3 gün",
+        "days": [
+            ("Tam Vücut A", [("Squat", _C), ("Bench Press", _C), ("Barbell Row", _C),
+                             ("Lateral Raise (Dumbbell/Cable)", _I), ("Barbell Curl", _I)]),
+            ("Tam Vücut B", [("Romanian Deadlift (RDL)", _C), ("Overhead Press", _C), ("Lat Pulldown", _C),
+                             ("Leg Press", _C), ("Triceps Pushdown", _I)]),
+            ("Tam Vücut C", [("Deadlift", _C), ("Incline Dumbbell Press", _C), ("Cable Row", _C),
+                             ("Leg Curl", _I), ("Calf Raise", _I)]),
+        ],
+    },
+    "upperlower": {
+        "label": "Üst / Alt", "desc": "Üst ve alt vücut dönüşümlü · dengeli",
+        "days_hint": "2–4 gün",
+        "days": [
+            ("Üst A", [("Bench Press", _C), ("Barbell Row", _C), ("Overhead Press", _C),
+                       ("Lat Pulldown", _C), ("Barbell Curl", _I), ("Triceps Pushdown", _I)]),
+            ("Alt A", [("Squat", _C), ("Romanian Deadlift (RDL)", _C), ("Leg Press", _C),
+                       ("Leg Curl", _I), ("Calf Raise", _I)]),
+            ("Üst B", [("Incline Dumbbell Press", _C), ("Cable Row", _C), ("Pull-up", _C),
+                       ("Lateral Raise (Dumbbell/Cable)", _I), ("Dumbbell Hammer Curl", _I),
+                       ("Overhead Triceps Extension", _I)]),
+            ("Alt B", [("Deadlift", _C), ("Bulgarian Split Squat", _C), ("Hip Thrust", _C),
+                       ("Leg Extension", _I), ("Seated Calf Raise", _I)]),
+        ],
+    },
+    "ppl": {
+        "label": "İtme / Çekme / Bacak", "desc": "Hareket türüne göre · yüksek hacim",
+        "days_hint": "3–6 gün",
+        "days": [
+            ("İtme A", [("Bench Press", _C), ("Overhead Press", _C), ("Incline Dumbbell Press", _C),
+                        ("Lateral Raise (Dumbbell/Cable)", _I), ("Triceps Pushdown", _I)]),
+            ("Çekme A", [("Barbell Row", _C), ("Lat Pulldown", _C), ("Face Pull", _I),
+                         ("Barbell Curl", _I), ("Dumbbell Hammer Curl", _I)]),
+            ("Bacak A", [("Squat", _C), ("Romanian Deadlift (RDL)", _C), ("Leg Press", _C),
+                         ("Leg Curl", _I), ("Calf Raise", _I)]),
+            ("İtme B", [("Incline Bench Press", _C), ("Dumbbell Shoulder Press", _C), ("Cable Fly", _I),
+                        ("Lateral Raise (Dumbbell/Cable)", _I), ("Overhead Triceps Extension", _I)]),
+            ("Çekme B", [("Deadlift", _C), ("Pull-up", _C), ("Cable Row", _C),
+                         ("Face Pull", _I), ("Barbell Curl", _I)]),
+            ("Bacak B", [("Leg Press", _C), ("Bulgarian Split Squat", _C), ("Hip Thrust", _C),
+                         ("Leg Extension", _I), ("Seated Calf Raise", _I)]),
+        ],
+    },
+    "custom": {"label": "Özel", "desc": "Boş başla, günleri kendin oluştur", "days_hint": "", "days": []},
+}
+SPLIT_ORDER = ("full", "upperlower", "ppl", "custom")
+
+# Hedefe gore sablon hedefleri: (set, tekrar min, tekrar max)
+TEMPLATE_TARGETS = {
+    "hypertrophy": {True: (3, 6, 10), False: (3, 10, 15)},
+    "strength": {True: (4, 3, 6), False: (3, 8, 12)},
+    "mixed": {True: (4, 5, 8), False: (3, 8, 12)},
+}
+
+
+def _clean_rules(rules, goal):
+    ps = 1 if _num(rules.get("progressionSessions")) == 1 else 2
+    inc = _num(rules.get("defaultIncrementKg"))
+    if inc is None or not (MIN_INCREMENT_STEP_KG <= inc <= MAX_INCREMENT_STEP_KG):
+        inc = DEFAULT_INCREMENT_KG
+    dw = _num(rules.get("deloadWeeks"))
+    dw = int(dw) if dw is not None and 3 <= dw <= 12 else DEFAULT_DELOAD_WEEKS.get(goal, 6)
+    return {"progressionSessions": ps, "defaultIncrementKg": round(inc, 4), "deloadWeeks": dw}
+
+
+def program_rules(state):
+    """Aktif programin ilerleme kurallari. Program kural icermiyorsa (eski veri /
+    testler) Ayarlar'daki eski degerlere duser."""
+    prog = state.get("program") or {}
+    r = prog.get("rules")
+    if isinstance(r, dict):
+        return _clean_rules(r, program_goal(state))
+    settings = state.get("settings") or {}
+    return _clean_rules({"progressionSessions": settings.get("progressionSessions"),
+                         "defaultIncrementKg": settings.get("defaultIncrementKg")}, program_goal(state))
+
+
+def set_program_rules(state, **kw):
+    """Aktif programin kurallarini gunceller (bilinmeyen anahtar/gecersiz deger
+    ValueError). Desteklenen: progressionSessions, defaultIncrementKg, deloadWeeks."""
+    allowed = {"progressionSessions", "defaultIncrementKg", "deloadWeeks"}
+    if set(kw) - allowed:
+        raise ValueError("bilinmeyen kural")
+    if "progressionSessions" in kw and kw["progressionSessions"] not in (1, 2):
+        raise ValueError("gecersiz antrenman sayisi")
+    if "defaultIncrementKg" in kw:
+        v = _num(kw["defaultIncrementKg"])
+        if v is None or not (MIN_INCREMENT_STEP_KG <= v <= MAX_INCREMENT_STEP_KG):
+            raise ValueError("gecersiz artis adimi")
+    if "deloadWeeks" in kw:
+        v = _num(kw["deloadWeeks"])
+        if v is None or not (3 <= v <= 12):
+            raise ValueError("gecersiz deload sikligi")
+    cur = program_rules(state)
+    cur.update(kw)
+    state["program"]["rules"] = _clean_rules(cur, program_goal(state))
+
+
+def rules_summary(state):
+    """Program ekraninda 'Nasil ilerler?' bolumu: [(baslik, aciklama), ...]."""
+    r = program_rules(state)
+    inc = r["defaultIncrementKg"]
+    n = r["progressionSessions"]
+    times = "1 antrenmanda" if n == 1 else "2 antrenman üst üste"
+    return [
+        ("Ağırlık artışı", f"Tüm setlerde tavan tekrara {times} ulaşınca +{inc:g} kg "
+                           "(harekete özel adım verdiysen o)"),
+        ("Duraklama", f"{STALL_WARN_SESSIONS + 1} antrenman yeni en iyi yoksa uyarı, "
+                      f"{STALL_BACKOFF_SESSIONS + 1}.'de %10 hafifle"),
+        ("Deload", f"{r['deloadWeeks']} haftada bir ya da birkaç hareket duraklayınca"),
+    ]
+
+
+def build_program(name, goal, split, days_per_week):
+    """Sablondan yeni program (dict) kurar; state'e EKLEMEZ."""
+    if goal not in GOALS or split not in SPLITS:
+        raise ValueError("gecersiz hedef/bolunme")
+    n = int(days_per_week)
+    if not (1 <= n <= 7):
+        raise ValueError("gecersiz gun sayisi")
+    tpl = SPLITS[split]["days"]
+    days = []
+    if tpl:
+        for label, exs in tpl[:n]:
+            items = []
+            for ex_name, compound in exs:
+                ts, rmin, rmax = TEMPLATE_TARGETS[goal][compound]
+                items.append({"name": ex_name, "targetSets": ts, "targetRepsMin": rmin,
+                              "targetRepsMax": rmax, "targetWeight": None, "targetRIR": None})
+            days.append({"id": uid(), "name": label, "exercises": items})
+    else:
+        days = [{"id": uid(), "name": f"Gün {i + 1}", "exercises": []} for i in range(n)]
+    return {"id": uid(), "name": clean_name(name) or f"{GOALS[goal]['label']} · {SPLITS[split]['label']}",
+            "goal": goal, "split": split, "daysPerWeek": n,
+            "rules": _clean_rules({}, goal), "days": days}
+
+
+def _ensure_identity(prog):
+    # KOK NEDEN: yeni kurulumda default_state() programinda "id"/"name" yok
+    # (sanitize_state'ten gecmemis olabilir) -> Programlar penceresi KeyError.
+    if isinstance(prog, dict):
+        if not prog.get("id"):
+            prog["id"] = uid()
+        if not isinstance(prog.get("name"), str) or not prog["name"].strip():
+            prog["name"] = "Programım"
+    return prog
+
+
+def active_program_id(state):
+    """Aktif programin kimligi (yoksa olusturulur)."""
+    if not isinstance(state.get("program"), dict):
+        state["program"] = {"days": [], "goal": DEFAULT_GOAL}
+    return _ensure_identity(state["program"])["id"]
+
+
+def all_programs(state):
+    """[(program, aktif_mi), ...] - aktif program ilk sirada."""
+    out = []
+    if state.get("program"):
+        out.append((_ensure_identity(state["program"]), True))
+    out += [(_ensure_identity(p), False) for p in state.get("programLibrary") or []]
+    return out
+
+
+def _find_library_index(state, program_id):
+    for i, p in enumerate(state.get("programLibrary") or []):
+        if p.get("id") == program_id:
+            return i
+    return -1
+
+
+def activate_program(state, program_id):
+    """Kutuphanedeki programi aktif yapar (eski aktif kutuphaneye gecer).
+    Antrenman surerken degistirilemez (ValueError)."""
+    if (state.get("program") or {}).get("id") == program_id:
+        return
+    if state.get("activeSession"):
+        raise ValueError("antrenman suruyor")
+    i = _find_library_index(state, program_id)
+    if i < 0:
+        raise ValueError("program bulunamadi")
+    lib = state.setdefault("programLibrary", [])
+    new_active = lib.pop(i)
+    if state.get("program"):
+        lib.insert(0, _ensure_identity(state["program"]))
+    state["program"] = new_active
+
+
+def create_program(state, name, goal, split, days_per_week, activate=True):
+    prog = build_program(name, goal, split, days_per_week)
+    lib = state.setdefault("programLibrary", [])
+    lib.append(prog)
+    if activate:
+        activate_program(state, prog["id"])
+    return prog
+
+
+def rename_program(state, program_id, name):
+    name = clean_name(name)
+    if not name:
+        raise ValueError("bos ad")
+    for p, _ in all_programs(state):
+        if p.get("id") == program_id:
+            p["name"] = name
+            return
+    raise ValueError("program bulunamadi")
+
+
+def duplicate_program(state, program_id):
+    src = next((p for p, _ in all_programs(state) if p.get("id") == program_id), None)
+    if src is None:
+        raise ValueError("program bulunamadi")
+    cp = copy.deepcopy(src)
+    cp["id"] = uid()
+    cp["name"] = f"{src.get('name', 'Program')} (Kopya)"
+    for d in cp.get("days", []):
+        d["id"] = uid()
+    state.setdefault("programLibrary", []).append(cp)
+    return cp
+
+
+def delete_program(state, program_id):
+    """Sadece aktif OLMAYAN program silinir (aktif olani silmek icin once baska
+    bir programa gec). Gecmis kayitlar silinmez."""
+    if (state.get("program") or {}).get("id") == program_id:
+        raise ValueError("aktif program silinemez")
+    i = _find_library_index(state, program_id)
+    if i < 0:
+        raise ValueError("program bulunamadi")
+    state["programLibrary"].pop(i)

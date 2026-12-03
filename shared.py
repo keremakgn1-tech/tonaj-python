@@ -49,13 +49,15 @@ LabelBase.register(name="SpaceMono", fn_regular=_f("SpaceMono-Regular.ttf"), fn_
 
 from kivy.app import App
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.widget import Widget
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.label import Label
 from kivy.uix.button import Button
 from kivy.uix.popup import Popup
 from kivy.uix.textinput import TextInput
-from kivy.graphics import Color, RoundedRectangle
+from kivy.graphics import Color, RoundedRectangle, Line
+from kivy.properties import NumericProperty, BooleanProperty, ListProperty, StringProperty
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.recycleview.views import RecycleDataViewBehavior
 from kivy.metrics import dp
@@ -66,19 +68,20 @@ import core
 # ---------------------------------------------------------------------------
 # Renk paleti (mevcut web uygulamasiyla ayni: koyu + limon yesili vurgu)
 # ---------------------------------------------------------------------------
-BG = (0x12/255, 0x13/255, 0x16/255, 1)
-CARD = (0x1B/255, 0x1D/255, 0x21/255, 1)
-CARD2 = (0x23/255, 0x25/255, 0x29/255, 1)
-RAISED = (0x2A/255, 0x2D/255, 0x32/255, 1)
-BORDER = (0x2E/255, 0x31/255, 0x38/255, 1)
-DIVIDER = (0x3E/255, 0x42/255, 0x4A/255, 1)  # satir ayirici - BORDER'dan biraz daha secilebilir
-TEXT = (0xF5/255, 0xF5/255, 0xF0/255, 1)
-MUTED = (0xC2/255, 0xC4/255, 0xC9/255, 1)
-FAINT = (0x9E/255, 0xA0/255, 0xA6/255, 1)
-ACCENT = (0xE8/255, 0xFF/255, 0x3D/255, 1)
-ACCENT_DARK = (0x0C/255, 0x1A/255, 0x02/255, 1)
-DANGER = (0xFF/255, 0x5A/255, 0x5A/255, 1)
-STEEL = (0x5B/255, 0x7F/255, 0xB5/255, 1)
+# Mavi tema (kullanicinin onizlemeden sectigi): koyu, sakin yuzeyler + tek vurgu.
+BG = (0x0F/255, 0x10/255, 0x12/255, 1)
+CARD = (0x17/255, 0x19/255, 0x1C/255, 1)
+CARD2 = (0x1C/255, 0x1E/255, 0x22/255, 1)
+RAISED = (0x20/255, 0x23/255, 0x28/255, 1)
+BORDER = (0x2A/255, 0x2D/255, 0x33/255, 1)
+DIVIDER = (0x34/255, 0x38/255, 0x40/255, 1)  # satir ayirici - BORDER'dan biraz daha secilebilir
+TEXT = (0xF4/255, 0xF4/255, 0xF1/255, 1)
+MUTED = (0xA4/255, 0xA7/255, 0xAD/255, 1)
+FAINT = (0x75/255, 0x78/255, 0x7F/255, 1)
+ACCENT = (0x5A/255, 0xA9/255, 0xFF/255, 1)
+ACCENT_DARK = (0x06/255, 0x12/255, 0x1F/255, 1)
+DANGER = (0xF0/255, 0x6A/255, 0x5E/255, 1)
+STEEL = (0x8D/255, 0xB0/255, 0xE6/255, 1)
 
 # KOK NEDEN (Task 19 - kod incelemesinde bulundu - "tekrarlanan ham renk
 # tuple'lari"): (0, 0, 0, 0) (seffaf zemin) ve (0.07, 0.08, 0.06, 1) (ACCENT
@@ -91,14 +94,36 @@ TRANSPARENT = (0, 0, 0, 0)
 # Secili durum (secili birim/sekme/ayar dugmesi): vurgu rengi SADECE "simdi bunu yap"
 # eylemleri (Set Ekle, Kaydet, Bitir), PR ve "artis zamani" icin; secili durumlar
 # sakin, acik gri bir dolguyla gosterilir.
-SELECTED = (0x5C/255, 0x62/255, 0x6E/255, 1)
-ACTION_QUIET = DIVIDER   # ikincil eylem dugmesi (dinlenme BASLAT/ATLA, GERI AL) dolgusu
-ACCENT_TEXT = (0.07, 0.08, 0.06, 1)
+SELECTED = (0x23/255, 0x33/255, 0x45/255, 1)   # vurgu renginin kart uzerindeki yumusak hali
+ACCENT_SOFT = SELECTED
+ACTION_QUIET = RAISED   # ikincil eylem dugmesi (dinlenme -15/+15/Atla, Geri al) dolgusu
+ACCENT_TEXT = ACCENT_DARK
+RADIUS = 14  # dugme/kutu kose yaricapi (dp)
 
 # Acilir pencereler (Popup) temaya uysun: Kivy'nin varsayilan mavi ayirici cizgisi
 # yerine sessiz kenarlik rengi, baslik Oswald.
 from kivy.lang import Builder as _Builder  # noqa: E402
 _Builder.load_string(f"""
+<-RButton>:
+    canvas.before:
+        Color:
+            rgba: (0, 0, 0, 0) if self.outline else ((self.background_color[0] * 0.82, self.background_color[1] * 0.82, self.background_color[2] * 0.82, self.background_color[3]) if self.state == "down" else self.background_color)
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [self.radius]
+        Color:
+            rgba: (self.border_color if self.outline else (0, 0, 0, 0)) if self.state == "normal" else {list(DIVIDER)}
+        Line:
+            rounded_rectangle: (self.x + 0.75, self.y + 0.75, self.width - 1.5, self.height - 1.5, self.radius)
+            width: 1.15
+    canvas:
+        Color:
+            rgba: (1, 1, 1, 1) if not self.disabled else (1, 1, 1, 0.4)
+        Rectangle:
+            texture: self.texture
+            size: self.texture_size
+            pos: int(self.center_x - self.texture_size[0] / 2.), int(self.center_y - self.texture_size[1] / 2.)
 <Popup>:
     separator_color: {list(BORDER)}
     separator_height: dp(1)
@@ -307,12 +332,20 @@ def confirm_dialog(title, message, on_confirm, confirm_text="Evet, Sil"):
 
 
 class Card(BoxLayout):
+    """Tema karti: yumusak koseli yuzey + ince kenarlik."""
     def __init__(self, **kw):
         kw.setdefault("orientation", "vertical")
         super().__init__(**kw)
-        bg_rect(self, CARD)
-        self.padding = dp(12)
+        bg_rect(self, CARD, radius=dp(18))
+        with self.canvas.before:
+            Color(*BORDER)
+            self._border = Line(rounded_rectangle=(0, 0, 10, 10, dp(18)), width=1.0)
+        self.bind(pos=self._upd_border, size=self._upd_border)
+        self.padding = dp(14)
         self.spacing = dp(6)
+
+    def _upd_border(self, *_):
+        self._border.rounded_rectangle = (self.x + 0.5, self.y + 0.5, self.width - 1, self.height - 1, dp(18))
 
 
 class WeeklyBarChart(BoxLayout):
@@ -357,36 +390,134 @@ class WeeklyBarChart(BoxLayout):
             self.add_widget(cell)
 
 
-def styled_button(text, color=ACCENT, text_color=ACCENT_TEXT, **kw):
-    # setdefault kullaniyoruz cunku bazi cagiranlar size_hint_y/height'i kendi
-    # **kw'si icinde ayrica veriyor - dogrudan Button(size_hint_y=None,
-    # height=..., **kw) yazsaydik, o zaman ayni anahtar iki kere verilmis
-    # olur ve Button() "got multiple values for keyword argument" hatasiyla
-    # patlardi. setdefault, cagiranin verdigi deger varsa ona saygi duyar,
-    # yoksa varsayilana duser.
-    kw.setdefault("font_name", "Oswald")
-    kw.setdefault("font_size", sp_(14))
+class LineIcon(Widget):
+    """Cizgi simge (simge yazi tipi gerektirmeden, 24x24 kilavuzda cizilir)."""
+    kind = StringProperty("home")
+    color = ListProperty(list(MUTED))
+
+    _PATHS = {
+        "home": [[(3, 11), (12, 4), (21, 11)], [(5, 10), (5, 20), (10, 20), (10, 15), (14, 15), (14, 20), (19, 20), (19, 10)]],
+        "dumbbell": [[(6, 4), (6, 20)], [(18, 4), (18, 20)], [(3, 8), (3, 16)], [(21, 8), (21, 16)], [(6, 12), (18, 12)]],
+        "clock": [[(12, 8), (12, 12), (15, 14)]],
+        "trend": [[(4, 18), (9, 12), (13, 15), (20, 6)], [(15, 6), (20, 6), (20, 11)]],
+        "gear": [],
+        "play": [],
+        "check": [[(5, 12), (10, 17), (19, 7)]],
+        "chevron": [[(9, 6), (15, 12), (9, 18)]],
+        "plus": [[(12, 5), (12, 19)], [(5, 12), (19, 12)]],
+        "timer": [[(12, 9), (12, 13), (14, 15)], [(9, 2), (15, 2)]],
+        "arrow_up": [[(12, 19), (12, 5)], [(6, 11), (12, 5), (18, 11)]],
+        "minus": [[(6, 12), (18, 12)]],
+        "wave": [[(4, 14), (8, 10), (12, 14), (20, 6)]],
+        "none": [],
+    }
+    _CIRCLES = {"clock": [(12, 12, 8)], "gear": [(12, 12, 3)], "timer": [(12, 13, 8)]}
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.bind(pos=self._draw, size=self._draw, kind=self._draw, color=self._draw)
+        self._draw()
+
+    def _draw(self, *_):
+        self.canvas.clear()
+        sc = min(self.width, self.height) / 24.0
+        ox = self.center_x - 12 * sc
+        oy = self.center_y - 12 * sc
+
+        def pt(x, y):
+            return (ox + x * sc, oy + (24 - y) * sc)
+
+        w = max(1.0, 1.7 * sc)
+        with self.canvas:
+            Color(*self.color)
+            for path in self._PATHS.get(self.kind, []):
+                pts = []
+                for x, y in path:
+                    pts += list(pt(x, y))
+                Line(points=pts, width=w, cap="round", joint="round")
+            for cx, cy, r in self._CIRCLES.get(self.kind, []):
+                px, py = pt(cx, cy)
+                Line(circle=(px, py, r * sc), width=w)
+            if self.kind == "gear":
+                import math as _m
+                for k in range(8):
+                    a = k * _m.pi / 4
+                    x1, y1 = pt(12 + 6 * _m.cos(a), 12 + 6 * _m.sin(a))
+                    x2, y2 = pt(12 + 8.6 * _m.cos(a), 12 + 8.6 * _m.sin(a))
+                    Line(points=[x1, y1, x2, y2], width=w, cap="round")
+            if self.kind == "play":
+                from kivy.graphics import Triangle
+                a_, b_, c_ = pt(7, 5), pt(19, 12), pt(7, 19)
+                Triangle(points=[*a_, *b_, *c_])
+
+
+class Sparkline(Widget):
+    """Kucuk cizgi grafik (Gelisim listesi). Duz seyreden seriler abartilmasin
+    diye dikey olcek en az degerin %10'u kadar aralik kullanir."""
+    color = ListProperty(list(ACCENT))
+
+    def __init__(self, values, **kw):
+        super().__init__(**kw)
+        self.values = list(values)
+        self.bind(pos=self._draw, size=self._draw, color=self._draw)
+        self._draw()
+
+    def _draw(self, *_):
+        self.canvas.clear()
+        v = self.values
+        if len(v) < 2:
+            return
+        mx = max(v)
+        rng = max(mx - min(v), abs(mx) * 0.10, 1e-6)
+        base = mx - rng
+        pts = []
+        for i, val in enumerate(v):
+            pts += [self.x + i * self.width / (len(v) - 1),
+                    self.y + dp(2) + (val - base) / rng * (self.height - dp(4))]
+        with self.canvas:
+            Color(*self.color)
+            Line(points=pts, width=dp(1.2), cap="round", joint="round")
+
+
+class RButton(Button):
+    """Yuvarlak koseli dugme (tema). outline=True: dolgusuz, ince kenarlikli
+    (ikincil eylem). background_color yine dolgu rengini tutar."""
+    radius = NumericProperty(dp(RADIUS))
+    outline = BooleanProperty(False)
+    border_color = ListProperty(list(BORDER))
+
+
+def styled_button(text, color=ACCENT, text_color=ACCENT_TEXT, outline=None, **kw):
+    """Tema dugmesi. Hiyerarsi: ACCENT dolgu = ana eylem; RAISED = ikincil
+    (kenarlikli, dolgusuz); diger dolgular (SELECTED vb.) = secili durum.
+    Metin normal yazimla (BUYUK HARF degil), Inter SemiBold."""
+    kw.setdefault("font_name", "Roboto")
+    kw.setdefault("bold", True)
+    kw.setdefault("font_size", sp_(15))
     kw.setdefault("size_hint_y", None)
-    kw.setdefault("height", dp(46))
-    btn = Button(text=tr_upper(text), background_normal="", background_down="", background_color=color,
-                 color=text_color, **kw)
+    kw.setdefault("height", dp(48))
+    btn = RButton(text=text, background_normal="", background_down="", background_color=color,
+                  color=text_color, **kw)
+    btn.outline = (color == RAISED) if outline is None else outline
     return btn
 
 
 def heading(text, size=24, color=TEXT, height=None):
     """Ekran/kart basligi (Oswald, sola dayali, tek satir, tasarsa kisaltilir)."""
-    lbl = Label(text=tr_upper(text), font_name="Oswald", font_size=sp_(size), color=color,
+    lbl = Label(text=text, font_name="Oswald", font_size=sp_(size), color=color,
                 halign="left", valign="middle", shorten=True, shorten_from="right",
                 size_hint_y=None, height=height if height is not None else dp(size + 10))
     lbl.bind(size=lambda *_: setattr(lbl, "text_size", lbl.size))
     return lbl
 
 
-def chip(text, bg, fg, width=None, height=None):
-    """Kucuk etiket rozeti (SIRADA, DELOAD, ARTIR...)."""
-    c = Label(text=text, font_name="Oswald", font_size=sp_(12), bold=True, color=fg,
-              size_hint=(None, None), size=(width or dp(len(text) * 8 + 20), height or dp(22)))
-    bg_rect(c, bg, radius=dp(11))
+def chip(text, bg=None, fg=None, width=None, height=None):
+    """Kucuk hap etiket (Sirada, Aktif, Deload...): varsayilan vurgu-yumusak zemin."""
+    bg = ACCENT_SOFT if bg is None else bg
+    fg = ACCENT if fg is None else fg
+    c = Label(text=text, font_name="Roboto", font_size=sp_(12.5), bold=True, color=fg,
+              size_hint=(None, None), size=(width or dp(len(text) * 8 + 24), height or dp(26)))
+    bg_rect(c, bg, radius=dp(13))
     return c
 
 
@@ -542,21 +673,32 @@ def make_stepper(hint, val, step=1, decimals=False, min_val=0, max_val=None,
     Donen widget'in ".value" ozelligi her zaman guncel (float ya da None)
     degeri tutar.
     """
-    btn_width = btn_width if btn_width is not None else dp(44)
-    row_h = row_height if row_height is not None else dp(40)
+    row_h = row_height if row_height is not None else dp(52)
+    btn_w = btn_width if btn_width is not None else dp(38)
+    btn_w = min(btn_w, row_h - dp(10))
 
     box = BoxLayout(orientation="vertical", size_hint_y=None,
-                     height=row_h + dp(18), spacing=dp(3))
+                     height=row_h + dp(20), spacing=dp(4))
     box.value = float(val) if val not in (None, "") else None
 
     box.add_widget(label(hint, size=12, color=MUTED, height=dp(16)))
 
-    row = BoxLayout(size_hint_y=None, height=row_h, spacing=dp(6))
-    minus = styled_button("−", color=RAISED, text_color=TEXT,
-                           size_hint_x=None, width=btn_width, height=row_h)
-    val_lbl = mono_label("—", size=16, color=TEXT, halign="center")
-    plus = styled_button("+", color=RAISED, text_color=TEXT,
-                          size_hint_x=None, width=btn_width, height=row_h)
+    # Tek yuvarlak kutu icinde: (−) [deger tam ortada] (+)
+    row = BoxLayout(size_hint_y=None, height=row_h, spacing=dp(4),
+                    padding=(dp(5), (row_h - btn_w) / 2.0))
+    bg_rect(row, BG, radius=dp(RADIUS))
+    with row.canvas.before:
+        Color(*BORDER)
+        _outline = Line(rounded_rectangle=(0, 0, 10, 10, dp(RADIUS)), width=1.1)
+    row.bind(pos=lambda w, *_: setattr(_outline, "rounded_rectangle", (w.x, w.y, w.width, w.height, dp(RADIUS))),
+             size=lambda w, *_: setattr(_outline, "rounded_rectangle", (w.x, w.y, w.width, w.height, dp(RADIUS))))
+    minus = styled_button("−", color=RAISED, text_color=TEXT, outline=False, font_size=sp_(19),
+                           size_hint_x=None, width=btn_w, height=btn_w)
+    minus.radius = btn_w / 2.0
+    val_lbl = mono_label("—", size=18, color=TEXT, bold=True, halign="center", height=btn_w)
+    plus = styled_button("+", color=RAISED, text_color=TEXT, outline=False, font_size=sp_(19),
+                          size_hint_x=None, width=btn_w, height=btn_w)
+    plus.radius = btn_w / 2.0
 
     def refresh():
         if box.value is None:
@@ -662,6 +804,9 @@ def mono_label(text, size=14, color=MUTED, halign="left", **kw):
     lb.bind(size=lambda *_: setattr(lb, "text_size", lb.size))
     if "height" not in kw:
         lb.height = dp(20)
+    # Boyutu bastan sabit verilen etiketlerde (genislik+yukseklik) size hic
+    # degismeyebilir; hizalama (halign) icin text_size'i hemen ayarla.
+    lb.text_size = lb.size
     return lb
 
 

@@ -28,8 +28,10 @@ from kivy.clock import Clock
 from kivy.base import ExceptionHandler, ExceptionManager
 
 import core
-from shared import BG, CARD, BORDER, MUTED, TEXT, ACCENT, ACCENT_TEXT, bg_rect, sp_, ClickableRow, toast
+from shared import (BG, CARD, BORDER, FAINT, TEXT, ACCENT, ACCENT_TEXT, ACCENT_SOFT, bg_rect, sp_,
+                    ClickableRow, toast, LineIcon)
 from screens.program import ProgramScreen
+from screens.plan import PlanScreen
 from screens.history import HistoryScreen
 from screens.library import LibraryScreen
 from screens.report import ReportScreen
@@ -89,7 +91,9 @@ class RootWidget(FloatLayout):
         bg_rect(self, BG)
         main_col = BoxLayout(orientation="vertical", size_hint=(1, 1))
         self.sm = ScreenManager(transition=NoTransition())
+        # "program" = Bugun (siradaki antrenman / aktif antrenman), "plan" = Program profili
         self.sm.add_widget(ProgramScreen(name="program"))
+        self.sm.add_widget(PlanScreen(name="plan"))
         self.sm.add_widget(HistoryScreen(name="history"))
         self.sm.add_widget(LibraryScreen(name="library"))
         self.sm.add_widget(ReportScreen(name="report"))
@@ -135,42 +139,47 @@ class RootWidget(FloatLayout):
                 return True  # tuketildi - uygulamadan CIKILMASIN
         return False
 
-    NAV_ITEMS = [("program", "PROGRAM"), ("history", "GEÇMİŞ"), ("library", "HAREKETLER"),
-                 ("report", "GELİŞİM"), ("settings", "AYARLAR")]
+    NAV_ITEMS = [("program", "Bugün", "home"), ("plan", "Program", "dumbbell"),
+                 ("history", "Geçmiş", "clock"), ("report", "Gelişim", "trend"),
+                 ("settings", "Ayarlar", "gear")]
 
     def build_nav_bar(self):
-        nav_wrap = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(58))
+        nav_wrap = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(66))
         top_border = Widget(size_hint_y=None, height=dp(1))
         bg_rect(top_border, BORDER, radius=0)
         nav_wrap.add_widget(top_border)
 
-        nav = BoxLayout(size_hint_y=None, height=dp(57))
+        nav = BoxLayout(size_hint_y=None, height=dp(65), padding=(dp(4), dp(7), dp(4), dp(6)))
         bg_rect(nav, CARD, radius=0)
         self._nav_tabs = {}
-        for i, (name, text) in enumerate(self.NAV_ITEMS):
-            if i > 0:
-                div = Widget(size_hint_x=None, width=dp(1))
-                bg_rect(div, BORDER, radius=0)
-                nav.add_widget(div)
-            cell = ClickableRow(orientation="vertical", padding=(0, 0, 0, dp(7)))
-            indicator = Widget(size_hint_y=None, height=dp(2))
-            ind_col = bg_rect(indicator, BG, radius=0)
-            lbl = Label(text=text, font_name="Oswald", font_size=sp_(13), bold=True, color=MUTED)
-            cell.add_widget(indicator)
+        for name, text, icon_kind in self.NAV_ITEMS:
+            cell = ClickableRow(orientation="vertical", spacing=dp(3))
+            pill_row = BoxLayout(size_hint_y=None, height=dp(30))
+            pill_row.add_widget(Widget())
+            pill = BoxLayout(size_hint=(None, None), size=(dp(52), dp(30)), padding=(dp(15), dp(4)))
+            pill_col = bg_rect(pill, CARD, radius=dp(15))
+            icon = LineIcon(kind=icon_kind, color=list(FAINT))
+            pill.add_widget(icon)
+            pill_row.add_widget(pill)
+            pill_row.add_widget(Widget())
+            lbl = Label(text=text, font_name="Roboto", bold=True, font_size=sp_(11), color=FAINT,
+                        size_hint_y=None, height=dp(16))
+            cell.add_widget(pill_row)
             cell.add_widget(lbl)
             cell.bind(on_release=lambda *_, n=name: setattr(self.sm, "current", n))
             nav.add_widget(cell)
-            self._nav_tabs[name] = (ind_col, lbl)
+            self._nav_tabs[name] = (pill_col, lbl, icon)
         nav_wrap.add_widget(nav)
         self.sm.bind(current=self._refresh_nav)
         self._refresh_nav()
         return nav_wrap
 
     def _refresh_nav(self, *_):
-        for name, (ind_col, lbl) in self._nav_tabs.items():
+        for name, (pill_col, lbl, icon) in self._nav_tabs.items():
             active = (self.sm.current == name)
-            ind_col.rgba = TEXT if active else BG
-            lbl.color = TEXT if active else MUTED
+            pill_col.rgba = ACCENT_SOFT if active else CARD
+            lbl.color = TEXT if active else FAINT
+            icon.color = list(ACCENT if active else FAINT)
 
     def show_toast(self, msg):
         # KOK NEDEN (kod incelemesinde bulundu - "toast bildirimleri

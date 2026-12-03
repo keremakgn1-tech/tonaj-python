@@ -1522,3 +1522,157 @@ def test_progress_overview_sorted_by_last_session_and_skips_deload():
                      _sess("Curl", [(20, 8)], 2, now, "c", deload=True)]
     names = [p["name"] for p in core.progress_overview(st, now)]
     assert names == ["Bench", "Squat"]
+
+
+# ---------------------------------------------------------------------------
+# Program profilleri: goc, coklu program, kurallar, sablonlar
+# ---------------------------------------------------------------------------
+def test_old_single_program_migrates_to_profile_with_rules_from_settings():
+    old = {"history": [], "library": [], "activeSession": None,
+           "program": {"days": [{"id": "d1", "name": "Gün 1", "exercises": [{"name": "Squat", "targetSets": 3}]}]},
+           "settings": {"progressionSessions": 1, "defaultIncrementKg": 5}}
+    st = core.sanitize_state(old)
+    p = st["program"]
+    assert p["name"] == "Programım" and p["split"] == "custom" and p["id"]
+    assert p["days"][0]["id"] == "d1" and p["days"][0]["exercises"][0]["name"] == "Squat"
+    assert p["rules"] == {"progressionSessions": 1, "defaultIncrementKg": 5.0, "deloadWeeks": 6}
+    assert st["programLibrary"] == []
+    # yeniden sanitize: kimlik ve kurallar korunur (idempotent)
+    st2 = core.sanitize_state(st)
+    assert st2["program"]["id"] == p["id"] and st2["program"]["rules"] == p["rules"]
+
+
+def test_program_rules_drive_engine_and_fallback_to_settings():
+    st = core.default_state()
+    assert "rules" not in st["program"]
+    st["settings"]["progressionSessions"] = 1
+    assert core.program_rules(st)["progressionSessions"] == 1          # eski davranis
+    st = core.sanitize_state(st)
+    core.set_program_rules(st, progressionSessions=2, defaultIncrementKg=5, deloadWeeks=4)
+    st["settings"]["progressionSessions"] = 1                           # artik etkisiz
+    st["history"] = _hist("Leg Press", [[(100, 12)] * 3])
+    assert core.suggested_weight_for(st, "Leg Press", 8, 12, 3)["reason"] == "ceiling-wait"
+    st["history"] = _hist("Leg Press", [[(100, 12)] * 3, [(100, 12)] * 3])
+    assert core.suggested_weight_for(st, "Leg Press", 8, 12, 3)["weight"] == 105
+    assert core.default_increment_kg(st) == 5
+    for bad in ({"progressionSessions": 3}, {"defaultIncrementKg": 0}, {"deloadWeeks": 1}, {"foo": 1}):
+        try:
+            core.set_program_rules(st, **bad)
+            assert False, bad
+        except ValueError:
+            pass
+
+
+def test_deload_weeks_rule_controls_advice():
+    st = core.sanitize_state(core.default_state())
+    now = core.now_ms()
+    st["history"] = [_sess("Squat", [(100, 8 + (3 - w))] * 3, 7 * w + 1, now, f"s{w}") for w in range(4)]
+    assert core.deload_advice(st, now)["recommend"] is False          # varsayilan 6 hafta
+    core.set_program_rules(st, deloadWeeks=4)
+    a = core.deload_advice(st, now)
+    assert a["recommend"] is True and "4 haftadır" in a["reasons"][0]
+
+
+def test_build_program_from_templates_and_goal_targets():
+    p = core.build_program("", "hypertrophy", "upperlower", 4)
+    assert [d["name"] for d in p["days"]] == ["Üst A", "Alt A", "Üst B", "Alt B"]
+    assert p["name"] == "Hipertrofi · Üst / Alt" and p["daysPerWeek"] == 4
+    bench = p["days"][0]["exercises"][0]
+    assert (bench["name"], bench["targetSets"], bench["targetRepsMin"], bench["targetRepsMax"]) == ("Bench Press", 3, 6, 10)
+    curl = next(e for e in p["days"][0]["exercises"] if e["name"] == "Barbell Curl")
+    assert (curl["targetRepsMin"], curl["targetRepsMax"]) == (10, 15)
+    s = core.build_program("Güç", "strength", "ppl", 3)
+    assert [d["name"] for d in s["days"]] == ["İtme A", "Çekme A", "Bacak A"]
+    assert s["days"][2]["exercises"][0]["targetSets"] == 4 and s["days"][2]["exercises"][0]["targetRepsMax"] == 6
+    assert s["rules"]["deloadWeeks"] == 5
+    assert len(core.build_program("x", "mixed", "ppl", 6)["days"]) == 6
+    assert len(core.build_program("x", "mixed", "full", 5)["days"]) == 3     # sablonda 3 gun var
+    c = core.build_program("Benim", "mixed", "custom", 4)
+    assert [d["name"] for d in c["days"]] == ["Gün 1", "Gün 2", "Gün 3", "Gün 4"]
+    assert all(not d["exercises"] for d in c["days"])
+    # sablondaki tum hareketler kutuphanede birebir var
+    names = set(core.all_exercise_names(core.default_state()))
+    for sp in core.SPLITS.values():
+        for _, exs in sp["days"]:
+            for n, _c in exs:
+                assert n in names, n
+    for bad in (("x", "nope", "full", 3), ("x", "mixed", "nope", 3), ("x", "mixed", "full", 0)):
+        try:
+            core.build_program(*bad)
+            assert False
+        except ValueError:
+            pass
+
+
+def test_multiple_programs_create_activate_rename_duplicate_delete():
+    st = core.sanitize_state(core.default_state())
+    first = st["program"]
+    core.add_program_day(st)
+    p2 = core.create_program(st, "Güç Dönemi", "strength", "upperlower", 4)
+    assert st["program"]["id"] == p2["id"] and core.program_goal(st) == "strength"
+    assert [p["id"] for p, a in core.all_programs(st)] == [p2["id"], first["id"]]
+    assert st["programLibrary"][0]["days"], "eski program gunleriyle saklanmali"
+    core.activate_program(st, first["id"])
+    assert st["program"]["id"] == first["id"] and st["programLibrary"][0]["id"] == p2["id"]
+    core.rename_program(st, p2["id"], "  Yaz  ")
+    assert st["programLibrary"][0]["name"] == "Yaz"
+    cp = core.duplicate_program(st, p2["id"])
+    assert cp["name"] == "Yaz (Kopya)" and cp["id"] != p2["id"]
+    assert {d["id"] for d in cp["days"]}.isdisjoint({d["id"] for d in st["programLibrary"][0]["days"]})
+    core.delete_program(st, cp["id"])
+    assert len(core.all_programs(st)) == 2
+    for fn in (lambda: core.delete_program(st, first["id"]), lambda: core.rename_program(st, p2["id"], " "),
+               lambda: core.activate_program(st, "yok")):
+        try:
+            fn()
+            assert False
+        except ValueError:
+            pass
+    # antrenman surerken program degistirilemez
+    core.start_session(st)
+    try:
+        core.activate_program(st, p2["id"])
+        assert False
+    except ValueError:
+        pass
+
+
+def test_history_independent_of_program_switch():
+    st = core.sanitize_state(core.default_state())
+    st["history"] = _hist("Bench Press", [[(80, 12)] * 3, [(80, 12)] * 3])
+    core.create_program(st, "", "hypertrophy", "upperlower", 4)
+    assert core.suggested_weight_for(st, "Bench Press", 6, 10, 3)["reason"] == "ceiling"
+    assert core.next_suggested_day_id(st) == st["program"]["days"][0]["id"]
+
+
+def test_rules_summary_text():
+    st = core.sanitize_state(core.default_state())
+    core.set_program_rules(st, progressionSessions=1, defaultIncrementKg=5, deloadWeeks=5)
+    rows = dict(core.rules_summary(st))
+    assert "1 antrenmanda" in rows["Ağırlık artışı"] and "+5 kg" in rows["Ağırlık artışı"]
+    assert "5 haftada" in rows["Deload"]
+
+
+def test_sanitize_program_library_entries():
+    st = core.sanitize_state({"programLibrary": [{"name": "", "days": "x", "goal": "zz"}, 5],
+                              "program": {"days": []}})
+    assert len(st["programLibrary"]) == 1
+    p = st["programLibrary"][0]
+    assert p["name"] == "Programım" and p["days"] == [] and p["goal"] == "hypertrophy" and p["rules"]
+    assert core.sanitize_state({"programLibrary": "x"})["programLibrary"] == []
+
+
+def test_programs_without_id_get_identity():
+    # yeni kurulum: default_state programinda id yok -> Programlar penceresi cokmemeli
+    st = core.default_state()
+    assert "id" not in st["program"]
+    progs = core.all_programs(st)
+    assert progs[0][0]["id"] and progs[0][0]["name"] == "Programım"
+    pid = core.active_program_id(st)
+    assert pid == st["program"]["id"]
+    st2 = core.default_state()
+    old = st2["program"]
+    core.create_program(st2, "Yeni", "hypertrophy", "full", 3)
+    assert old in st2["programLibrary"] and old.get("id")
+    core.activate_program(st2, old["id"])
+    assert st2["program"] is old

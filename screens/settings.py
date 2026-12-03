@@ -28,7 +28,6 @@ from shared import (
     RAISED, TEXT, MUTED, FAINT, SELECTED, DANGER,
     weight_unit, font_scale, FONT_SCALE_CHOICES,
     confirm_dialog, styled_button, label, toast, dp,
-    make_stepper, round_display_weight, to_display_weight, to_storage_kg,
     Card, heading, fmt_clock,
 )
 
@@ -96,56 +95,21 @@ class SettingsScreen(Screen):
             self.render()
 
         # ---- Antrenman ----
+        # Hedef, artis kurallari ve varsayilan adim artik Program sekmesinde
+        # (programa ozel kurallar). Burada sadece uygulama genel tercihleri.
         card = self._card("ANTRENMAN")
-        goal = core.program_goal(app.state)
-        prof = core.GOALS[goal]
-        card.add_widget(label("Hedef", size=14, color=TEXT, height=dp(20)))
-        card.add_widget(self._choice_row([(g, core.GOALS[g]["label"]) for g in core.GOAL_ORDER],
-                                         goal, self.set_goal))
-        card.add_widget(self._hint(
-            f"Hedefi girilmemiş hareketlerde {prof['rep_min']}-{prof['rep_max']} tekrar, dinlenme "
-            f"{fmt_clock(prof['rest'])}. Hareket başına hedef girersen o geçerli olur."))
-
-        card.add_widget(label("Artış için gereken antrenman", size=14, color=TEXT, height=dp(20)))
-        need = 1 if settings.get("progressionSessions") == 1 else 2
-        card.add_widget(self._choice_row([(1, "1 ANTRENMAN"), (2, "2 ANTRENMAN")], need,
-                                         lambda v: set_and_render("progressionSessions", v)))
-        card.add_widget(self._hint("Ağırlık artışı için tüm setlerde tavan tekrara üst üste kaç "
-                                   "antrenman ulaşman gerektiği. 2 daha kontrollüdür."))
-
         card.add_widget(label("Antrenman sonu \"Nasıldı?\" sorusu", size=14, color=TEXT, height=dp(20)))
         ask = settings.get("askFeel", True) is not False
-        card.add_widget(self._choice_row([(True, "AÇIK"), (False, "KAPALI")], ask,
+        card.add_widget(self._choice_row([(True, "Açık"), (False, "Kapalı")], ask,
                                          lambda v: set_and_render("askFeel", v)))
-
-        # Varsayilan artis adimi: degistikce aninda kaydedilir.
-        default_kg = core.default_increment_kg(app.state)
-        unit = weight_unit()
-        initial = round_display_weight(to_display_weight(default_kg))
-        mn, mx, st_ = (0.5, 110.0, 0.5) if unit == "lb" else (core.MIN_INCREMENT_STEP_KG, core.MAX_INCREMENT_STEP_KG, 0.25)
-
-        def save_default_step(v):
-            if v is None:
-                return
-            kg = default_kg if v == initial else to_storage_kg(v)
-            try:
-                core.set_default_increment_kg(app.state, kg)
-            except ValueError:
-                return
-            app.save()
-
-        step_in = make_stepper(f"Varsayılan artış adımı ({unit})", initial, step=st_,
-                               decimals=True, min_val=mn, max_val=mx, on_change=save_default_step)
-        self._default_step_stepper = step_in
-        card.add_widget(step_in)
-        card.add_widget(self._hint("Makinesi farklı artan hareketler için adımı hareketin Hedef "
-                                   "penceresinden ya da Hareketler ekranından ayrıca verebilirsin."))
+        card.add_widget(self._hint("Cevabın sonraki ağırlık önerilerini ayarlar. Hedef ve ilerleme "
+                                   "kuralları Program sekmesinde."))
         col.add_widget(card)
 
         # ---- Gorunum ----
         card = self._card("GÖRÜNÜM")
         card.add_widget(label("Ağırlık birimi", size=14, color=TEXT, height=dp(20)))
-        card.add_widget(self._choice_row([("kg", "KG"), ("lb", "LB")], weight_unit(),
+        card.add_widget(self._choice_row([("kg", "kg"), ("lb", "lb")], weight_unit(),
                                          lambda v: set_and_render("weightUnit", v)))
         card.add_widget(self._hint("Kayıtlı veri her zaman kg olarak tutulur; birim değiştirmek "
                                    "geçmişi bozmaz."))

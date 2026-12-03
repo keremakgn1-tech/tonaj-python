@@ -25,12 +25,14 @@ import core
 from shared import (
     MUTED, TEXT, ACCENT, DANGER, STEEL, FAINT, RAISED,
     weight_unit, to_display_weight, fmt_weight, Card, label, mono_label, WeeklyBarChart,
-    styled_button, fit_popup_to_content, toast, heading,
+    styled_button, fit_popup_to_content, toast, heading, Sparkline, bg_rect, sp_, BG, BORDER,
 )
+from kivy.uix.widget import Widget
+from kivy.graphics import Color, Line
 
 STATUS_TEXT = {"up": "gelişiyor", "down": "düşüşte", "flat": "sabit", "stall": "duraklama",
                "break": "ara verildi", "new": "yeni"}
-STATUS_COLOR = {"up": TEXT, "down": DANGER, "flat": MUTED, "stall": DANGER,
+STATUS_COLOR = {"up": ACCENT, "down": DANGER, "flat": MUTED, "stall": DANGER,
                 "break": MUTED, "new": MUTED}
 STATUS_HELP = {
     "up": "Son 2 antrenmanın en iyisi, ondan önceki 2 antrenmana göre arttı.",
@@ -45,6 +47,10 @@ VOLUME_TEXT = {"low": "az", "ok": "ideal", "high": "fazla"}
 
 
 class _TapCard(ButtonBehavior, Card):
+    pass
+
+
+class _TapRow(ButtonBehavior, BoxLayout):
     pass
 
 
@@ -75,6 +81,10 @@ class ReportScreen(Screen):
     def on_pre_enter(self):
         self.render()
 
+    def set_tab(self, key):
+        self.tab = key
+        self.render()
+
     def render(self):
         app = App.get_running_app()
         state = app.state
@@ -103,30 +113,49 @@ class ReportScreen(Screen):
         prs = [p for p in core.compute_all_prs(state)
                if core.period_key(p["date"], "week") == cur_key and not p.get("first")]
 
-        stats = Card(size_hint_y=None, height=dp(84), orientation="horizontal", spacing=dp(4))
+        # Ozet kutucuklari
+        tiles = BoxLayout(size_hint_y=None, height=dp(76), spacing=dp(10))
 
-        def stat_cell(value, unit_label):
-            cell = BoxLayout(orientation="vertical")
-            cell.add_widget(mono_label(value, size=22, color=TEXT, bold=True, halign="center", height=dp(32)))
-            cell.add_widget(label(unit_label, size=14, color=MUTED, halign="center", height=dp(18)))
-            return cell
-        stats.add_widget(stat_cell(f"{to_display_weight(tonnage):g}", f"{weight_unit()} bu hafta"))
-        stats.add_widget(stat_cell(str(len(week)), "antrenman"))
-        stats.add_widget(stat_cell(str(len(prs)), "yeni rekor"))
-        col.add_widget(stats)
+        def tile(value, unit_label, color=TEXT):
+            c = Card(size_hint_y=None, height=dp(76))
+            c.padding = (dp(14), dp(10))
+            c.spacing = dp(2)
+            c.add_widget(mono_label(value, size=20, color=color, bold=True, height=dp(28)))
+            c.add_widget(label(unit_label, size=12.5, color=MUTED, height=dp(18)))
+            return c
+        tiles.add_widget(tile(_short_num(to_display_weight(tonnage)), f"{weight_unit()} bu hafta"))
+        tiles.add_widget(tile(str(len(week)), "antrenman"))
+        tiles.add_widget(tile(str(len(prs)), "yeni rekor", ACCENT if prs else TEXT))
+        col.add_widget(tiles)
 
-        # Son 8 hafta tonaj trendi (calisilmayan haftalar 0 olarak gorunur).
-        trend = core.weekly_tonnage_trend(state, weeks=8)
-        col.add_widget(section("SON 8 HAFTA - TONAJ TRENDİ"))
-        chart_card = Card(size_hint_y=None, height=dp(130) + dp(24))
-        points = [{"label": _date(p["weekStart"]), "value": to_display_weight(p["tonnage"]),
-                   "highlight": i == len(trend) - 1} for i, p in enumerate(trend)]
-        chart_card.add_widget(WeeklyBarChart(points, value_fmt=_short_num))
-        col.add_widget(chart_card)
+        # Sekmeler: Hareketler / Hacim / Rekorlar
+        tab = getattr(self, "tab", "exercises")
+        seg = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4), padding=dp(4))
+        bg_rect(seg, RAISED, radius=dp(12))
+        self._tab_buttons = {}
+        for key, text in (("exercises", "Hareketler"), ("volume", "Hacim"), ("prs", "Rekorlar")):
+            on = key == tab
+            b = styled_button(text, color=BG if on else RAISED, text_color=TEXT if on else MUTED,
+                              outline=False, height=dp(36), font_size=sp_(14))
+            b.radius = dp(9)
+            b.bind(on_release=lambda *_a, k=key: self.set_tab(k))
+            self._tab_buttons[key] = b
+            seg.add_widget(b)
+        col.add_widget(seg)
 
-        self.add_volume(col, state, now)
-        self.add_exercises(col, state, now)
-        self.add_prs(col, state)
+        if tab == "exercises":
+            self.add_exercises(col, state, now)
+        elif tab == "volume":
+            trend = core.weekly_tonnage_trend(state, weeks=8)
+            col.add_widget(section("SON 8 HAFTA · TONAJ"))
+            chart_card = Card(size_hint_y=None, height=dp(130) + dp(28))
+            points = [{"label": _date(p["weekStart"]), "value": to_display_weight(p["tonnage"]),
+                       "highlight": i == len(trend) - 1} for i, p in enumerate(trend)]
+            chart_card.add_widget(WeeklyBarChart(points, value_fmt=_short_num))
+            col.add_widget(chart_card)
+            self.add_volume(col, state, now)
+        else:
+            self.add_prs(col, state)
 
         scroll.add_widget(col)
         self.add_widget(scroll)
@@ -180,28 +209,49 @@ class ReportScreen(Screen):
     def add_exercises(self, col, state, now):
         items = core.progress_overview(state, now)
         if not items:
+            col.add_widget(label("Henüz hareket kaydı yok.", size=14, color=MUTED))
             return
-        col.add_widget(section("HAREKETLER · GELİŞİM"))
-        col.add_widget(label("Tahmini 1TM (tek tekrar maksimum) ile ölçülür. Ayrıntı için dokun.",
-                             size=12, color=FAINT))
-        for p in items:
-            row = _TapCard(size_hint_y=None, height=dp(60), orientation="horizontal", spacing=dp(8))
+        box = Card(size_hint_y=None)
+        box.padding = (dp(14), dp(4))
+        box.spacing = 0
+        box.bind(minimum_height=box.setter("height"))
+        for i, p in enumerate(items):
+            row = _TapRow(size_hint_y=None, height=dp(64), spacing=dp(10), padding=(0, dp(10)))
             row.bind(on_release=lambda _w, nm=p["name"]: self.open_exercise(nm))
             row.progress_name = p["name"]
-            info = BoxLayout(orientation="vertical")
-            info.add_widget(label(p["name"], size=14, bold=True, height=dp(20)))
+            info = BoxLayout(orientation="vertical", spacing=dp(2))
+            name_lbl = label(p["name"], size=15, bold=True, height=dp(22))
+            name_lbl.shorten = True
+            info.add_widget(name_lbl)
             st_txt = STATUS_TEXT[p["status"]]
             if p["status"] in ("up", "down", "flat") and p["change_pct"]:
                 st_txt += f" · {p['change_pct']:+g}%"
-            info.add_widget(mono_label(st_txt, size=13, color=STATUS_COLOR[p["status"]], height=dp(18)))
+            info.add_widget(mono_label(st_txt, size=12.5, color=STATUS_COLOR[p["status"]], height=dp(18)))
             row.add_widget(info)
-            right = BoxLayout(orientation="vertical", size_hint_x=None, width=dp(96))
+            vals = [pt["value"] for pt in p["points"][-8:]]
+            spark = Sparkline(vals, size_hint=(None, None), size=(dp(60), dp(26)),
+                              color=list(STATUS_COLOR[p["status"]] if p["status"] != "up" else ACCENT))
+            sw = BoxLayout(orientation="vertical", size_hint_x=None, width=dp(60))
+            sw.add_widget(Widget())
+            sw.add_widget(spark)
+            sw.add_widget(Widget())
+            row.add_widget(sw)
+            right = BoxLayout(orientation="vertical", size_hint_x=None, width=dp(84))
             right.add_widget(mono_label(_value_text(p, p["best"]), size=14, color=TEXT, bold=True,
-                                        halign="right", height=dp(20)))
-            right.add_widget(label("en iyi 1TM" if p["metric"] == "e1rm" else "en iyi", size=12,
+                                        halign="right", height=dp(22)))
+            right.add_widget(label("en iyi 1TM" if p["metric"] == "e1rm" else "en iyi", size=11.5,
                                    color=MUTED, halign="right", height=dp(16)))
             row.add_widget(right)
-            col.add_widget(row)
+            if i:
+                with row.canvas.before:
+                    Color(*BORDER)
+                    ln = Line(points=[0, 0, 0, 0], width=1)
+                row.bind(pos=lambda w, *_a, ln=ln: setattr(ln, "points", [w.x, w.top, w.right, w.top]),
+                         size=lambda w, *_a, ln=ln: setattr(ln, "points", [w.x, w.top, w.right, w.top]))
+            box.add_widget(row)
+        col.add_widget(box)
+        col.add_widget(label("Harekete dokun: grafik, açıklama, ad ve artış adımı", size=12, color=FAINT,
+                             halign="center", height=dp(18)))
 
     def open_exercise(self, name):
         app = App.get_running_app()
@@ -224,10 +274,21 @@ class ReportScreen(Screen):
                  f"En iyi: {_value_text(p, p['best'])} · {p['sessions']} antrenman · son: {_date(p['last'])}"]
         for i, t in enumerate(lines):
             content.add_widget(label(t, size=13, color=STATUS_COLOR[st] if i == 0 else TEXT))
-        close = styled_button("Kapat", color=RAISED, text_color=TEXT, height=dp(44))
-        content.add_widget(close)
+        btns = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
+        edit = styled_button("Ad / artış adımı", color=RAISED, text_color=TEXT, height=dp(44), font_size=sp_(14))
+        close = styled_button("Kapat", height=dp(44), font_size=sp_(14))
+        btns.add_widget(edit)
+        btns.add_widget(close)
+        content.add_widget(btns)
         popup = Popup(title=name, content=content, size_hint=(0.92, None))
         close.bind(on_release=lambda *_: popup.dismiss(animation=False))
+
+        def do_edit(*_):
+            popup.dismiss(animation=False)
+            lib = self.manager.get_screen("library") if self.manager and self.manager.has_screen("library") else None
+            if lib is not None:
+                lib.open_rename(name, on_done=self.render)
+        edit.bind(on_release=do_edit)
         fit_popup_to_content(popup, content)
         popup.open(animation=False)
         return popup
