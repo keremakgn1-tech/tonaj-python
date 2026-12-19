@@ -2615,6 +2615,64 @@ safe("programs: activate / duplicate / rename / delete (with confirm), history u
      step_programs_popup_activate_duplicate_rename_delete)
 
 
+def step_upcoming_workouts_preview():
+    import copy
+    saved = {k: copy.deepcopy(app.state.get(k)) for k in ("program", "programLibrary", "history", "activeSession")}
+    try:
+        app.state["activeSession"] = None
+        app.state["history"] = []
+        core.create_program(app.state, "Önizleme", "strength", "upperlower", 4)
+        days = app.state["program"]["days"]
+        bench = next(e for e in days[0]["exercises"] if e["name"] == "Bench Press")
+        days[0]["exercises"].append({"name": "Pull-up", "targetSets": 4, "targetRepsMin": 5, "targetRepsMax": 8})
+        # Ust A iki kez tavanda yapildi -> Ust A haftanin 4. antrenmani, Bench'te artis
+        for i, t in enumerate((5, 2)):
+            app.state["history"].append({
+                "id": f"u{i}", "startedAt": core.now_ms() - t * 86400000, "dayId": days[0]["id"],
+                "dayName": days[0]["name"],
+                "exercises": [{"name": "Bench Press",
+                               "sets": [{"weight": 80, "reps": bench["targetRepsMax"]}] * bench["targetSets"]},
+                              {"name": "Pull-up", "sets": [{"weight": 0, "reps": 5}] * 4}]})
+        go("program"); program_screen.render()
+        assert find_text(program_screen, "SONRAKİ ANTRENMANLAR") is not None
+        rows = program_screen._upcoming_rows
+        assert [r.upcoming_order for r in rows] == [2, 3, 4], "hero disinda haftanin kalan 3 antrenmani"
+        assert find_text(program_screen, "1 artış", exact=False) is not None, "Ust A satirinda artis sayisi"
+        before = copy.deepcopy(app.state["history"])
+        rows[2].dispatch("on_release")
+        pop = top_popup("4. antrenman · Üst A")
+        assert pop is not None, "onizleme penceresi acilmadi"
+        blk = [w for w in pop.walk() if getattr(w, "upcoming_name", None) == "Bench Press"][0]
+        assert find_text(blk, "80kg → ", exact=False) is not None, "son agirliktan onerilen agirliga ok"
+        assert find_text(blk, "ARTIR", exact=False) is not None
+        assert find_text(blk, "Artış zamanı", exact=False) is not None
+        pu = [w for w in pop.walk() if getattr(w, "upcoming_name", None) == "Pull-up"][0]
+        assert find_text(pu, "vücut ağırlığı") is not None
+        new_blk = [w for w in pop.walk() if getattr(w, "upcoming_name", None) == "Barbell Row"][0]
+        assert find_text(new_blk, "İLK KEZ") is not None
+        # gezinme
+        program_screen._upcoming_popup["move"](-1)
+        assert pop.title == "3. antrenman · Alt B"
+        program_screen._upcoming_popup["move"](-5)
+        assert pop.title.startswith("1. antrenman")
+        program_screen._upcoming_popup["move"](1)
+        assert app.state["history"] == before, "onizleme veri degistirmemeli"
+        assert app.state["activeSession"] is None
+        click(find_text(pop, "Başlat"))
+        assert pop not in Window.children, "Başlat pencereyi kapatmali"
+        assert app.state["activeSession"]["dayId"] == days[2]["id"], "Başlat gosterilen gunu (2. = Ust B) baslatmali"
+        app.state["activeSession"] = None
+    finally:
+        for k, v in saved.items():
+            app.state[k] = v
+        for p_ in list(Window.children):
+            if isinstance(p_, Popup):
+                p_.dismiss(animation=False)
+
+safe("upcoming: Today lists next workouts, preview shows suggestions, navigates, starts",
+     step_upcoming_workouts_preview)
+
+
 print()
 print("=" * 60)
 if errors:

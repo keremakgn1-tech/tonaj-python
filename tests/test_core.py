@@ -1,3 +1,4 @@
+import copy
 """
 Tonaj - core.py icin otomatik test paketi.
 
@@ -1676,3 +1677,58 @@ def test_programs_without_id_get_identity():
     assert old in st2["programLibrary"] and old.get("id")
     core.activate_program(st2, old["id"])
     assert st2["program"] is old
+
+
+def _upc_state():
+    st = core.default_state()
+    core.create_program(st, "P", "hypertrophy", "upperlower", 4)
+    return st
+
+
+def test_upcoming_workouts_order_and_count():
+    st = _upc_state()
+    days = st["program"]["days"]
+    up = core.upcoming_workouts(st)
+    assert [u["day"]["name"] for u in up] == ["Üst A", "Alt A", "Üst B", "Alt B"]
+    assert [u["order"] for u in up] == [1, 2, 3, 4]
+    # son yapilan gun Ust A ise sira Alt A'dan baslar
+    st["history"].append({"id": "h1", "startedAt": core.now_ms() - 86400000, "dayId": days[0]["id"],
+                          "dayName": days[0]["name"], "exercises": []})
+    up = core.upcoming_workouts(st)
+    assert [u["day"]["name"] for u in up] == ["Alt A", "Üst B", "Alt B", "Üst A"]
+    assert len(core.upcoming_workouts(st, count=2)) == 2
+    assert core.upcoming_workouts(core.default_state()) == []
+
+
+def test_upcoming_workouts_repeats_days_when_week_longer_than_program():
+    st = core.default_state()
+    core.create_program(st, "P", "strength", "full", 2)
+    up = core.upcoming_workouts(st, count=4)
+    assert [u["repeat"] for u in up] == [False, False, True, True]
+    assert all(e["depends"] for e in up[2]["exercises"])
+
+
+def test_upcoming_workouts_suggestions_and_trends():
+    st = _upc_state()
+    now = core.now_ms()
+    day = st["program"]["days"][0]
+    bench = next(e for e in day["exercises"] if e["name"] == "Bench Press")
+    tmax, tsets = bench["targetRepsMax"], bench["targetSets"]
+    # Bench: iki antrenman tum setler tavanda -> artis
+    for i in (3, 1):
+        st["history"].append({"id": f"b{i}", "startedAt": now - i * 86400000, "dayId": day["id"],
+                              "dayName": day["name"],
+                              "exercises": [{"name": "Bench Press",
+                                             "sets": [{"weight": 80, "reps": tmax}] * tsets}]})
+    up = core.upcoming_workouts(st, now=now)
+    # son yapilan Ust A -> Ust A sirada 4. olur
+    ust_a = next(u for u in up if u["day"]["id"] == day["id"])
+    b = next(e for e in ust_a["exercises"] if e["name"] == "Bench Press")
+    assert b["trend"] == "up" and b["suggestion"]["weight"] > 80
+    assert ust_a["up"] >= 1
+    others = [e for e in ust_a["exercises"] if e["name"] != "Bench Press"]
+    assert all(e["trend"] == "new" and e["suggestion"] is None for e in others)
+    # hicbir sey kaydedilmez
+    before = copy.deepcopy(st)
+    core.upcoming_workouts(st, now=now)
+    assert st == before

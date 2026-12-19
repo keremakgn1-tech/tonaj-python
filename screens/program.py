@@ -730,6 +730,22 @@ class ProgramScreen(Screen):
         self._today_hero = hero
         col.add_widget(hero)
 
+        # Sonraki antrenmanlar: bir haftalik plan (siradaki gun hero'da)
+        self._upcoming = core.upcoming_workouts(state) if day is not None else []
+        self._upcoming_rows = []
+        if len(self._upcoming) > 1:
+            col.add_widget(label("SONRAKİ ANTRENMANLAR", size=12, bold=True, color=FAINT, height=dp(22)))
+            box = Card(size_hint_y=None)
+            box.padding = (dp(6), dp(6))
+            box.spacing = dp(2)
+            box.bind(minimum_height=box.setter("height"))
+            for item in self._upcoming[1:]:
+                box.add_widget(self._upcoming_row(item))
+            hint = label("Dokun: her harekette ne önereceğini önceden gör", size=12, color=FAINT,
+                         padding=(dp(10), 0))
+            box.add_widget(hint)
+            col.add_widget(box)
+
         # Bu hafta
         col.add_widget(label("BU HAFTA", size=12, bold=True, color=FAINT, height=dp(22)))
         week = Card(size_hint_y=None)
@@ -786,6 +802,171 @@ class ProgramScreen(Screen):
         col.add_widget(free)
         scroll.add_widget(col)
         return scroll
+
+    # ------------------------------------------------------------------
+    # Gelecek antrenman onizlemesi
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _upcoming_summary(item):
+        parts = [f"{len(item['exercises'])} hareket"]
+        if item["up"]:
+            parts.append(f"{item['up']} artış")
+        if item["down"]:
+            parts.append(f"{item['down']} hafifle")
+        if not item["up"] and not item["down"]:
+            parts.append("ağırlıklar aynı" if len(item["exercises"]) > item["new"] else "ilk kez")
+        return " · ".join(parts)
+
+    def _upcoming_row(self, item):
+        row = ClickableRow(size_hint_y=None, height=dp(58), spacing=dp(10), padding=(dp(8), dp(8)))
+        row.upcoming_order = item["order"]
+        num = Label(text=str(item["order"]), font_name="Roboto", bold=True, font_size=sp_(13),
+                    color=MUTED, size_hint=(None, None), size=(dp(30), dp(30)))
+        bg_rect(num, RAISED, radius=dp(15))
+        nw = BoxLayout(size_hint_x=None, width=dp(30), padding=(0, dp(6)))
+        nw.add_widget(num)
+        row.add_widget(nw)
+        txt = BoxLayout(orientation="vertical")
+        txt.add_widget(label(item["day"]["name"], size=15, bold=True, height=dp(21)))
+        txt.add_widget(label(self._upcoming_summary(item), size=12.5,
+                             color=ACCENT if item["up"] else MUTED, height=dp(18)))
+        row.add_widget(txt)
+        row.add_widget(LineIcon(kind="chevron", color=list(FAINT), size_hint=(None, None), size=(dp(20), dp(42))))
+        row.bind(on_release=lambda *_a, o=item["order"]: self.open_upcoming(o))
+        self._upcoming_rows.append(row)
+        return row
+
+    def open_upcoming(self, order=1):
+        """Siradaki antrenmanlardan birinin onizlemesi: her harekette hedef,
+        onerilen agirlik (son agirliktan farki), etiket ve nedeni. Onceki /
+        sonraki ile hafta icinde gezilir; "Başlat" o gunu baslatir."""
+        app = App.get_running_app()
+        state = app.state
+        items = core.upcoming_workouts(state)
+        if not items:
+            return None
+        pos = {"i": max(0, min(len(items) - 1, order - 1))}
+        outer = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(12), size_hint_y=None)
+        outer.bind(minimum_height=outer.setter("height"))
+        head = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(2))
+        head.bind(minimum_height=head.setter("height"))
+        outer.add_widget(head)
+        scroll = ScrollView(size_hint_y=None, do_scroll_x=False)
+        inner = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(8))
+        inner.bind(minimum_height=inner.setter("height"))
+        scroll.add_widget(inner)
+
+        def fit_scroll(*_a):
+            scroll.height = min(inner.height, Window.height * 0.52)
+        inner.bind(height=fit_scroll)
+        outer.add_widget(scroll)
+        note = label("Öneriler bugüne kadarki kayıtlarına göre. Aradaki antrenmanların sonucu "
+                     "bunları değiştirebilir; asıl öneri antrenmanı başlattığında hesaplanır.",
+                     size=11.5, color=FAINT)
+        outer.add_widget(note)
+        nav = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        prev_b = styled_button("‹", color=RAISED, text_color=TEXT, size_hint_x=None, width=dp(52))
+        next_b = styled_button("›", color=RAISED, text_color=TEXT, size_hint_x=None, width=dp(52))
+        start_b = styled_button("Başlat")
+        nav.add_widget(prev_b); nav.add_widget(start_b); nav.add_widget(next_b)
+        outer.add_widget(nav)
+        close_b = styled_button("Kapat", color=RAISED, text_color=TEXT)
+        outer.add_widget(close_b)
+        popup = Popup(title="Önizleme", content=outer, size_hint=(0.94, None))
+        advice = core.deload_advice(state)
+
+        def draw():
+            item = items[pos["i"]]
+            popup.title = f"{item['order']}. antrenman · {item['day']['name']}"
+            head.clear_widgets()
+            sub = "Sıradaki antrenman" if item["order"] == 1 else f"Sıradakinden {item['order'] - 1} sonra"
+            head.add_widget(label(f"{sub} · {self._upcoming_summary(item)}", size=12.5, color=MUTED))
+            if item["repeat"]:
+                head.add_widget(label("Bu gün haftada ikinci kez geliyor: ilkinin sonucuna göre öneri değişecek.",
+                                      size=12, color=FAINT))
+            if advice.get("recommend"):
+                head.add_widget(label("Deload zamanı: bu haftayı hafif geçmek için günü Program'dan "
+                                      "\"Deload\" ile başlatabilirsin.", size=12, color=ACCENT))
+            inner.clear_widgets()
+            for ex in item["exercises"]:
+                inner.add_widget(self._upcoming_exercise_block(state, ex))
+            if not item["exercises"]:
+                inner.add_widget(label("Bu güne henüz hareket eklenmemiş.", size=13, color=MUTED))
+            fit_scroll()
+            scroll.scroll_y = 1
+            prev_b.disabled = pos["i"] == 0
+            next_b.disabled = pos["i"] >= len(items) - 1
+            prev_b.opacity = 0.35 if prev_b.disabled else 1
+            next_b.opacity = 0.35 if next_b.disabled else 1
+            Clock.schedule_once(lambda *_a: fit_popup_to_content(popup, outer), 0)
+
+        def move(delta):
+            pos["i"] = max(0, min(len(items) - 1, pos["i"] + delta))
+            draw()
+
+        def start(*_a):
+            popup.dismiss(animation=False)
+            self.start_session(items[pos["i"]]["day"]["id"])
+
+        prev_b.bind(on_release=lambda *_a: move(-1))
+        next_b.bind(on_release=lambda *_a: move(1))
+        start_b.bind(on_release=start)
+        close_b.bind(on_release=lambda *_a: popup.dismiss(animation=False))
+        draw()
+        fit_popup_to_content(popup, outer)
+        popup.open(animation=False)
+        self._upcoming_popup = {"popup": popup, "move": move, "pos": pos, "items": items}
+        return popup
+
+    @staticmethod
+    def _upcoming_exercise_block(state, ex):
+        sug = ex["suggestion"]
+        tgt = target_label(ex["target"])
+        blk = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(3), padding=(dp(12), dp(10)))
+        blk.bind(minimum_height=blk.setter("height"))
+        bg_rect(blk, CARD, radius=dp(14))
+        blk.upcoming_name = ex["name"]
+        top = BoxLayout(size_hint_y=None, spacing=dp(6))
+        name_l = label(ex["name"], size=14.5, bold=True)
+        top.add_widget(name_l)
+        if sug is None:
+            right, color = "—", FAINT
+        else:
+            recs = core._exercise_records(state, ex["name"])
+            last_w = recs[0]["weight"] if recs else sug["weight"]
+            if sug["weight"] <= 0 and last_w <= 0:
+                right = "vücut ağırlığı"
+            elif abs(last_w - sug["weight"]) > 1e-9:
+                right = f"{fmt_weight(last_w)} → {fmt_weight(sug['weight'])}"
+            else:
+                right = fmt_weight(sug["weight"])
+            color = ACCENT if ex["trend"] == "up" else (STEEL if ex["trend"] == "down" else TEXT)
+        w_l = mono_label(right, size=14, bold=True, color=color, halign="right",
+                         size_hint_x=None, width=dp(150), height=dp(22))
+        top.add_widget(w_l)
+        top.bind(minimum_height=top.setter("height"))
+        name_l.bind(height=lambda *_a: setattr(top, "height", max(name_l.height, dp(22))))
+        top.height = max(name_l.height, dp(22))
+        blk.add_widget(top)
+        meta = BoxLayout(size_hint_y=None, height=dp(26), spacing=dp(8))
+        if sug is None:
+            tag = "İlk kez"
+        else:
+            tag = suggest_tag({"suggestReason": sug["reason"], "suggestInfo": sug})
+        tag_bg = ACCENT_SOFT if ex["trend"] == "up" else RAISED
+        tag_fg = ACCENT if ex["trend"] == "up" else MUTED
+        meta.add_widget(chip(tag, bg=tag_bg, fg=tag_fg, height=dp(24)))
+        meta.add_widget(mono_label(tgt or "hedef yok", size=12.5, color=MUTED, height=dp(24)))
+        blk.add_widget(meta)
+        if sug is None:
+            why = "Kaydın yok · rahat bir ağırlıkla başla, tekrarları hedef aralıkta tut"
+        else:
+            why = suggest_text({"suggestReason": sug["reason"], "suggestInfo": sug})
+        if ex.get("depends"):
+            why += " · bu haftaki önceki antrenmanda da var, onun sonucuna göre değişebilir"
+        if why:
+            blk.add_widget(label(why[:1].upper() + why[1:], size=12, color=MUTED))
+        return blk
 
     def _open_wizard(self):
         plan = self._plan()

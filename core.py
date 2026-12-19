@@ -1632,6 +1632,72 @@ def next_suggested_day_id(state):
     return days[0]["id"]
 
 
+# ---------------------------------------------------------------------------
+# Gelecek antrenmanlar onizlemesi
+# ---------------------------------------------------------------------------
+_TREND_BY_REASON = {
+    "ceiling": "up", "backoff": "down", "return": "down",
+    "ceiling-wait": "same", "inrange": "same", "below": "same",
+    "incomplete": "same", "ceiling-bw": "same",
+}
+
+
+def upcoming_workouts(state, count=None, now=None):
+    """Siradaki antrenmandan baslayarak program rotasyonundaki sonraki
+    antrenmanlar ve her harekette BUGUNKU kayitlara gore ne onerilecegi.
+
+    count verilmezse programin haftalik gun sayisi (bir haftalik plan).
+    Program 2 gunluk ama haftada 4 gun ise gunler tekrar eder.
+
+    Her oge: {"order", "day", "repeat", "exercises": [...], "up", "down", "new"}
+    Her hareket: {"name", "target" (programdaki hareket sozlugu),
+                  "suggestion" (suggested_weight_for sonucu ya da None),
+                  "trend" ("up" | "same" | "down" | "new"),
+                  "depends" (ayni hareket onizlemede daha once geciyor ->
+                             o antrenmanin sonucu bu oneriyi degistirebilir)}
+    Hicbir sey kaydetmez / degistirmez.
+    """
+    prog = state.get("program") or {}
+    days = [d for d in (prog.get("days") or []) if isinstance(d, dict)]
+    if not days:
+        return []
+    if count is None:
+        count = prog.get("daysPerWeek") or len(days) or 3
+    try:
+        count = int(count)
+    except (TypeError, ValueError):
+        count = len(days)
+    count = max(1, min(count, 14))
+    start_id = next_suggested_day_id(state)
+    start = next((i for i, d in enumerate(days) if d.get("id") == start_id), 0)
+    out = []
+    seen_days, seen_names = set(), set()
+    for k in range(count):
+        day = days[(start + k) % len(days)]
+        repeat = day.get("id") in seen_days
+        seen_days.add(day.get("id"))
+        exs = []
+        day_names = set()
+        for ex in day.get("exercises") or []:
+            name = ex.get("name")
+            if not name:
+                continue
+            sug = suggested_weight_for(state, name, ex.get("targetRepsMin"), ex.get("targetRepsMax"),
+                                       ex.get("targetSets"), now=now)
+            trend = "new" if sug is None else _TREND_BY_REASON.get(sug.get("reason"), "same")
+            exs.append({"name": name, "target": ex, "suggestion": sug, "trend": trend,
+                        "depends": name in seen_names})
+            day_names.add(name)
+        seen_names |= day_names
+        out.append({
+            "order": k + 1, "day": day, "repeat": repeat, "exercises": exs,
+            "up": sum(1 for e in exs if e["trend"] == "up"),
+            "down": sum(1 for e in exs if e["trend"] == "down"),
+            "new": sum(1 for e in exs if e["trend"] == "new"),
+        })
+    return out
+
+
 def all_exercise_names(state):
     hidden = set(state.get("hiddenDefaults") or [])
     names = (set(DEFAULT_EXERCISES) - hidden) | set(state["library"])
