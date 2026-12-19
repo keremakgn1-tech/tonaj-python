@@ -168,10 +168,16 @@ jobs:
           mkdir -p .ci-cache/android-home
           chmod 777 .ci-cache/android-home  # konteyner icindeki kullanicinin yazabilmesi icin
           set -o pipefail
+          # buildozer, on surum build-tools'u (orn. 38.0.0-rc2) secip kuramadigi
+          # icin resmi istemciyi scripts/ci_buildozer.py sarmalayicisiyla
+          # calistiriyoruz (ayni python, ayni komut; sadece rc/beta surumler ayiklanir).
           docker run --rm \
             -v "${{ github.workspace }}:/home/user/hostcwd" \
             -v "${{ github.workspace }}/.ci-cache/android-home:/home/user/.android" \
-            ghcr.io/kivy/buildozer:latest android debug 2>&1 | tee /tmp/build.log
+            --entrypoint /bin/sh \
+            ghcr.io/kivy/buildozer:latest \
+            -c 'cd /home/user/hostcwd && PY=$(head -1 "$(command -v buildozer)" | sed "s/^#!//") && echo "buildozer python: $PY" && exec $PY scripts/ci_buildozer.py android debug' \
+            2>&1 | tee /tmp/build.log
 
       - name: HATA - derleme loglarinin son kismini issue yorumuna gonder
         # KOK NEDEN (bu ajanin oturumundaki proxy, Actions log/artifact
