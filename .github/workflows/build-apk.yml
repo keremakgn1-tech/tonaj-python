@@ -180,7 +180,7 @@ jobs:
           docker run --rm \
             -v "${{ github.workspace }}:/home/user/hostcwd" \
             -v "${{ github.workspace }}/.ci-cache/android-home:/home/user/.android" \
-            -v "${{ github.workspace }}/scripts/ci_site/zz_ci_buildtools.pth:$SITE/zz_ci_buildtools.pth:ro" \
+            -v "${{ github.workspace }}/scripts/ci_site/zz_ci_buildtools.pth:$SITE/zz_ci_buildtools.pth" \
             ghcr.io/kivy/buildozer:latest android debug 2>&1 | tee /tmp/build.log
 
       - name: HATA - derleme loglarinin son kismini issue yorumuna gonder
