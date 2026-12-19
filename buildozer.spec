@@ -4,6 +4,7 @@ package.name = tonaj
 package.domain = com.github.keremakgn1tech
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,json,ttf
+source.exclude_dirs = tests, scripts, .github, .ci-cache, bin
 version = 1.0
 
 # python3 versiyonu BILEREK 3.11.9'a sabitlendi (once bos birakilmisti - bu
