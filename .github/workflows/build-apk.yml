@@ -169,13 +169,18 @@ jobs:
           chmod 777 .ci-cache/android-home  # konteyner icindeki kullanicinin yazabilmesi icin
           set -o pipefail
           # buildozer, on surum build-tools'u (orn. 38.0.0-rc2) secip kuramadigi
-          # icin scripts/ci_site/sitecustomize.py PYTHONPATH ile yuklenir: sadece
-          # "buildozer" komutunda rc/beta surumleri ayiklar. Imajin giris
-          # noktasi ve kullanicisi degismez.
+          # icin scripts/ci_site/zz_ci_buildtools.pth, konteynerdeki buildozer
+          # venv'inin site-packages klasorune baglanir; sadece "buildozer"
+          # komutunda rc/beta surumleri ayiklar (bkz. ci_buildtools_patch.py).
+          # Imajin giris noktasi ve kullanicisi degismez.
+          SITE=$(docker run --rm --entrypoint /bin/sh ghcr.io/kivy/buildozer:latest \
+                   -c 'P=$(head -1 "$(command -v buildozer)" | sed "s/^#!//"); $P -c "import sysconfig; print(sysconfig.get_paths()[\"purelib\"])"')
+          echo "buildozer site-packages: $SITE"
+          test -n "$SITE"
           docker run --rm \
             -v "${{ github.workspace }}:/home/user/hostcwd" \
             -v "${{ github.workspace }}/.ci-cache/android-home:/home/user/.android" \
-            -e PYTHONPATH=/home/user/hostcwd/scripts/ci_site \
+            -v "${{ github.workspace }}/scripts/ci_site/zz_ci_buildtools.pth:$SITE/zz_ci_buildtools.pth:ro" \
             ghcr.io/kivy/buildozer:latest android debug 2>&1 | tee /tmp/build.log
 
       - name: HATA - derleme loglarinin son kismini issue yorumuna gonder

@@ -1,0 +1,1 @@
+import sys; sys.path.insert(0, "/home/user/hostcwd/scripts/ci_site"); import ci_buildtools_patch

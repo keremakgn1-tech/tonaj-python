@@ -6,8 +6,10 @@ surumunu yayinlayinca buildozer bunu packaging ile "38.0.0rc2"ye cevirip
 sdkmanager'a o adla istedi; boyle bir paket olmadigi icin kurulum yapilmadi ve
 derleme "Aidl not found" ile durdu. Buildozer'da surumu sabitleyen ayar yok.
 
-DUZELTME: build-apk.yml bu klasoru PYTHONPATH'e koyar; Python acilirken bu
-dosyayi (sitecustomize) otomatik yukler. SADECE "buildozer" komutu calisirken
+DUZELTME: build-apk.yml, zz_ci_buildtools.pth dosyasini konteynerdeki
+buildozer venv'inin site-packages klasorune baglar; Python acilirken .pth bu
+modulu yukler (PYTHONPATH kullanilamaz: imajin giris betigi kullanici
+degistirirken ortam degiskenlerini siliyor). SADECE "buildozer" komutunda
 build-tools listesini donduren metodu sarip on surumleri ayiklar (kararli
 surum yoksa eski davranis). Imajin kendi giris noktasi / kullanicisi aynen
 kalir; diger tum python surecleri icin hicbir sey yapmaz.
